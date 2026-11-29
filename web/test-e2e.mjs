@@ -189,6 +189,24 @@ test('production browser: import, playback, original review, beat, lyrics, histo
     await waitState(async () => (await (await fetch('/api/state')).json()).player.volume === 100);
     await page.unroute('**/api/action', slowVolume);
 
+    const slider = await volume.boundingBox();
+    await page.mouse.move(slider.x + slider.width - 4, slider.y + slider.height / 2);
+    await page.mouse.down();
+    try {
+      await page.mouse.move(slider.x + slider.width * 0.38, slider.y + slider.height / 2, { steps: 8 });
+      await waitState(async () => {
+        const value = (await (await fetch('/api/state')).json()).player.volume;
+        return value > 20 && value < 50;
+      });
+    } finally {
+      await page.mouse.up();
+    }
+    const draggedVolume = Number(await volume.inputValue());
+    await volume.hover();
+    await page.mouse.wheel(0, -80);
+    await page.waitForFunction(async (expected) => (await (await fetch('/api/state')).json()).player.volume === expected,
+      draggedVolume + 2);
+
     await queue().getByRole('button', { name: 'Воспроизвести Сигнал', exact: true }).click();
     await player().getByRole('button', { name: 'Пауза', exact: true }).waitFor();
     assert.equal(await page.locator('.pixel-backdrop').getAttribute('data-playback'), 'playing');

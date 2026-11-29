@@ -9,11 +9,10 @@ from datetime import datetime,timezone
 from email.utils import parsedate_to_datetime
 import math
 from html.parser import HTMLParser
-from urllib.parse import urlparse,urlencode,quote
+from urllib.parse import urlparse,urlencode,quote,unquote
 from difflib import SequenceMatcher
 import requests
 from lyrics import LyricsError,plain_text,normalized,song_query
-from lyrics_rerura import rerura_matches
 from network_route import youtube_network_options
 
 
@@ -86,6 +85,21 @@ def genius_title_variants(title):
                 not set(normalized(alias).split()) & GENIUS_VERSIONS):
             variants.append(normalized(base))
     return variants
+
+
+def genius_result_matches(label, credits, artist, title, *, direct=False):
+    """Match the song title independently from the uploader's featured-artist suffix."""
+    primary, *featured = title.split(' + ')
+    variants = genius_title_variants(title) + genius_title_variants(primary)
+    words = normalized(label)
+    if not any(name and f' {name} ' in f' {words} ' for name in variants):
+        return False
+    if set(words.split()) & GENIUS_VERSIONS != set(normalized(primary).split()) & GENIUS_VERSIONS:
+        return False
+    people = set(normalized(credits).split())
+    requested = set(normalized(artist).split())
+    guests = set(normalized(' '.join(featured)).split())
+    return direct or bool(requested and requested <= people) or (guests <= people if guests else not requested)
 
 
 def genius_artist_score(artist, record):
@@ -164,12 +178,13 @@ class GeniusProvider:
             artist_match, performer = genius_artist_score(artist, record)
             url=genius_url(record.get('url'))
             if not url or not isinstance(name,str) or not isinstance(performer,str):continue
+            query_titles = genius_title_variants(title) + genius_title_variants(title.split(' + ', 1)[0])
             similarity=max(SequenceMatcher(None, query, candidate).ratio()
-                           for query in genius_title_variants(title) for candidate in genius_title_variants(name))
+                           for query in query_titles for candidate in genius_title_variants(name))
             if similarity<.72 or artist_match<.65:continue
             # Alternate live/remix/translation versions are not a match for the original.
             versions=GENIUS_VERSIONS
-            if (set(normalized(name).split()) & versions)!=(set(normalized(title).split()) & versions):continue
+            if (set(normalized(name).split()) & versions)!=(set(normalized(title.split(' + ', 1)[0]).split()) & versions):continue
             candidates.append((similarity+artist_match,record,name,performer,url))
         return sorted(candidates,key=lambda x:x[0],reverse=True)[:2]
 
@@ -194,8 +209,8 @@ class GeniusProvider:
         parser = GeniusHTML()
         parser.feed(self.fetch(url, cancelled=cancelled))
         text = parser.text()
-        label = ' '.join(parser.title) or urlparse(url).path
-        if text and rerura_matches(label, artist, title) and not cancelled():
+        label = ' '.join(parser.title) or unquote(urlparse(url).path)
+        if text and genius_result_matches(label, label, artist, title, direct=True) and not cancelled():
             return dict(id='genius:'+url, artistName=artist, trackName=title, duration=0,
                         plainLyrics=text, source='Genius', sourceUrl=url)
         return None

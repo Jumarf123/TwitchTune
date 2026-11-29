@@ -1,5 +1,6 @@
 """Let the operator complete Genius verification in an isolated browser session."""
 from base64 import b64decode, b64encode
+import json
 import time
 from urllib.parse import urlsplit
 
@@ -9,13 +10,28 @@ from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QLabel, QMainWindow, QVBoxLayout, QWidget
 from music_sessions import MAX_AGE, read_protected, write_protected
-from lyrics_rerura import HOSTS as RERURA_HOSTS, rerura_host, rerura_matches, rerura_record, rerura_url
+from lyrics_rerura import HOSTS as RERURA_HOSTS, rerura_host, rerura_record, rerura_url
 from lyrics import LyricsError
+from lyrics_sources import genius_result_matches, genius_url
 
 
 def genius_page(url):
     parts = urlsplit(url)
     return parts.scheme == 'https' and parts.netloc in ('genius.com', 'www.genius.com')
+
+
+GENIUS_EXTRACT = r"""
+JSON.stringify((() => {
+    let nodes = [...document.querySelectorAll('[data-lyrics-container="true"]')];
+    if (!nodes.length) nodes = [...document.querySelectorAll('[class^="Lyrics__Container"], .lyrics')];
+    const heading = document.querySelector('main h1, h1')?.innerText || '';
+    const meta = document.querySelector('meta[property="og:title"]')?.content || document.title;
+    const artists = [...document.querySelectorAll('a[href^="/artists/"]')]
+        .slice(0, 20).map(link => link.innerText);
+    return {title: heading + ' ' + meta, credits: [meta, ...artists].join(' '),
+            text: nodes.map(node => node.innerText.trim()).filter(Boolean).join('\n\n').slice(0, 100000)};
+})())
+"""
 
 
 class GeniusPage(QWebEnginePage):
@@ -141,6 +157,7 @@ class GeniusVerification(QMainWindow):
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.receive = receive
         self.expected = expected
+        self.target = genius_url(url)
         self.reading = False
         self.closed = False
         self.mirror = profile.session_mirror
@@ -157,8 +174,9 @@ class GeniusVerification(QMainWindow):
         layout.addWidget(self.view, 1)
         self.setCentralWidget(body)
         self.timer = QTimer(self)
-        self.timer.setInterval(1100)
+        self.timer.setInterval(450)
         self.timer.timeout.connect(self.read)
+        self.view.loadFinished.connect(lambda ok: self.read() if ok else None)
         def open_song():
             if not self.closed:
                 self.view.load(QUrl(url))
@@ -176,22 +194,29 @@ class GeniusVerification(QMainWindow):
 
     def read(self):
         url = self.view.url().toString()
-        if self.reading or not genius_page(url) or not urlsplit(url).path.endswith('-lyrics'):
+        if self.closed or self.reading or not genius_url(url):
             return
         self.reading = True
-        self.page.runJavaScript(
-            """({title: document.querySelector('meta[property="og:title"]')?.content || document.title,
-                 text: Array.from(document.querySelectorAll('[data-lyrics-container="true"]'))
-                    .map(node => node.innerText.trim()).filter(Boolean).join('\\n\\n').slice(0, 100000)})""",
-            lambda value: self.finish_read(url, value))
+        self.page.runJavaScript(GENIUS_EXTRACT, lambda value: self.finish_genius(url, value))
+
+    def finish_genius(self, url, raw):
+        self.reading = False
+        if self.closed or not isinstance(raw, str):
+            return
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return
+        if not isinstance(data, dict):
+            return
+        if self.expected and not genius_result_matches(data.get('title') or '', data.get('credits') or '',
+                                                       *self.expected, direct=genius_url(url) == self.target):
+            return
+        self.finish_read(url, data.get('text'))
 
     def finish_read(self, url, value):
         self.reading = False
-        if isinstance(value, dict):
-            if self.expected and not rerura_matches(value.get('title') or '', *self.expected):
-                return
-            value = value.get('text')
-        if self.isVisible() and url == self.view.url().toString() and isinstance(value, str) and value.strip():
+        if not self.closed and self.isVisible() and url == self.view.url().toString() and isinstance(value, str) and value.strip():
             self.receive(url, value.strip())
             self.close()
 

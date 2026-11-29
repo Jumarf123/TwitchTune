@@ -17,6 +17,7 @@ from browser_session import SESSION_BROWSERS
 from recording_identity import mp3_recording_hash, recording_keys
 from lyrics import LyricsError, exact_match, plain_text, song_query
 from lyrics_gemini import MODELS, get_gemini_key, lyric_link, save_gemini_key, search_lyrics_links
+from lyrics_index import PROVIDERS, get_index_key, indexed_links, save_index_key
 from lyrics_rerura import ROOT as RERURA_URL, ReruraVerificationRequired
 from media import recover_soundcloud_artist, soundcloud_lyrics
 from soundcloud_text import lyrics_record
@@ -108,6 +109,20 @@ class WebMain(Main):
         self.web_runtime = True
         super().__init__(**options)
         self.playback = WebPlayback(self, APP / 'runtime')
+        self.volume_save = QTimer(self)
+        self.volume_save.setSingleShot(True)
+        self.volume_save.setInterval(200)
+        self.volume_save.timeout.connect(self.save_volume)
+
+    def set_volume(self, value):
+        if not hasattr(self, 'volume_save'):
+            return super().set_volume(value)
+        self.apply_volume(value)
+        self.volume_save.start()
+
+    def save_volume(self):
+        self.volume_save.stop()
+        save_config(APP, self.cfg)
 
     def play_row(self, row, *, restore=None):
         if not row or not row['path'] or row['source'] == 'Альбом' or row['id'] == self.current:
@@ -152,6 +167,8 @@ class WebMain(Main):
         super().finish_deleted_request(row)
 
     def closeEvent(self, event):
+        if self.volume_save.isActive():
+            self.save_volume()
         self.playback.checkpoint()
         if self.exit_requested or not self.background_tray or not self.cfg.get('telegram_keep_running') or self.smoke_test:
             self.playback.cancel()
@@ -197,6 +214,7 @@ class WebBridge(QObject):
         self.genius_browser_profile = None
         self.rerura_browser_profile = None
         self.gemini_configured = bool(get_gemini_key())
+        self.index_configured = {provider: bool(get_index_key(provider)) for provider in PROVIDERS}
         application.aboutToQuit.connect(self.close_verification)
         self.state = {}
         self.revision = 0
@@ -290,6 +308,7 @@ class WebBridge(QObject):
             'settings': controls, 'musicSettings': music, 'dialog': dialog, 'telegram': telegram, 'telegramPaused': TELEGRAM_PAUSED,
             'network': {'ruRunning': bool(getattr(main, 'network_route', None) and main.network_route.running)},
             'gemini': {'configured': self.gemini_configured, 'models': MODELS},
+            'lyricsIndex': self.index_configured,
             'preferences': {'theme': theme if theme in THEMES else DEFAULT_THEME,
                             'motion': motion if motion in ('soft', 'static', 'off') else 'soft',
                             'scene': scene if scene in SCENES else DEFAULT_SCENE,
@@ -458,9 +477,7 @@ class WebBridge(QObject):
             main.playback.checkpoint(position)
         elif action == 'volume':
             value = max(0, min(100, int(data['value'])))
-            if main.volume.value() == value:
-                main.set_volume(value)
-            else:
+            if main.volume.value() != value:
                 main.volume.setValue(value)
         elif action == 'prefs':
             self.save_preferences(data)
@@ -473,6 +490,16 @@ class WebBridge(QObject):
             else:
                 raise ValueError('Вставь ключ Gemini.')
             self.notify('Ключ Gemini сохранён' if self.gemini_configured else 'Ключ Gemini удалён')
+        elif action == 'lyrics-index-key':
+            provider = data.get('provider')
+            key = data.get('key')
+            if not isinstance(provider, str) or provider not in PROVIDERS:
+                raise ValueError('Выбери Tavily или Serper.')
+            removing = data.get('remove') is True
+            if not removing and (not isinstance(key, str) or not key.strip()):
+                raise ValueError('Вставь ключ ' + PROVIDERS[provider] + '.')
+            self.index_configured[provider] = save_index_key(provider, '' if removing else key)
+            self.notify(f'Ключ {PROVIDERS[provider]} ' + ('удалён' if removing else 'сохранён'))
         elif action == 'profile':
             self.profile_key = str(ident)[:240]
         elif action == 'vip':
@@ -613,7 +640,7 @@ class WebBridge(QObject):
             self.search_lyrics(row, str(data.get('artist', ''))[:300],
                                str(data.get('title', ''))[:300], force=True)
         elif action == 'lyrics-verify':
-            self.verify_lyrics(row, data)
+            self.open_lyrics_site(row, data)
         elif action == 'lyrics-ai':
             self.search_ai_lyrics(row, data)
         elif action == 'lyrics-ai-open':
@@ -696,8 +723,9 @@ class WebBridge(QObject):
         if (self.lyrics.get('ai') or {}).get('loading'):
             return
         key = get_gemini_key()
-        if not key:
-            raise ValueError('Обнови ключ Gemini в настройках TwitchTune.')
+        use_index = any(getattr(self, 'index_configured', {}).values())
+        if not key and not use_index:
+            raise ValueError('Подключи Gemini, Tavily или Serper в настройках TwitchTune.')
         artist = str(data.get('artist', self.lyrics['artist']))[:300].strip()
         title = str(data.get('title', self.lyrics['title']))[:300].strip()
         generation = self.next_lyrics_revision()
@@ -735,7 +763,9 @@ class WebBridge(QObject):
                 records = (self.lyrics or {}).get('records', [])
                 return self.main.lyrics_resolver.search_page_links(artist, title, records, cancelled=cancelled)
 
-            return search_lyrics_links(key, artist, title, source_links, cancelled=cancelled, using=using)
+            return search_lyrics_links(key, artist, title, source_links, cancelled=cancelled, using=using,
+                                       indexed=(lambda: indexed_links(artist, title, cancelled=cancelled))
+                                       if use_index else None)
 
         self.main.run_async(lookup, done, lambda error: done(error=str(error)))
 
@@ -743,8 +773,11 @@ class WebBridge(QObject):
         ai = self.lyrics['ai']
         if ai.get('opening'):
             return
+        if choice['source'] == 'Genius':
+            self.verify_lyrics(row, dict(choice, artist=ai['artist'], title=ai['title'], exact=True))
+            return
         self.lyrics = dict(self.lyrics, ai=dict(ai, opening=choice['url'], error=''))
-        provider = self.main.lyrics_resolver.genius if choice['source'] == 'Genius' else self.main.lyrics_resolver.rerura
+        provider = self.main.lyrics_resolver.rerura
 
         def active():
             return self.lyrics and self.lyrics['id'] == row['id'] and (self.lyrics.get('ai') or {}).get('id') == ai['id']
@@ -765,8 +798,6 @@ class WebBridge(QObject):
             except ReruraVerificationRequired:
                 return None, True, ''
             except LyricsError as error:
-                if choice['source'] == 'Genius':
-                    return None, True, ''
                 return None, False, str(error)
 
         self.main.run_async(lookup, lambda result: done(*result), lambda error: done(error=str(error)))
@@ -781,6 +812,35 @@ class WebBridge(QObject):
         if self.verification:
             self.verification.close()
             self.verification = None
+
+    def open_lyrics_site(self, row, data):
+        if not self.lyrics or self.lyrics['id'] != row['id']:
+            self.open_lyrics(row)
+        if lyric_link(data.get('url')) or not any(self.index_configured.values()):
+            self.verify_lyrics(row, data)
+            return
+        source = 'ReRuRa' if data.get('source') == 'ReRuRa' else 'Genius'
+        if self.lyrics.get('siteSearch') == source:
+            return
+        artist, title = song_query(row)
+        artist, title = str(data.get('artist') or artist)[:300], str(data.get('title') or title)[:300]
+        request = self.next_lyrics_revision()
+        self.lyrics = dict(self.lyrics, siteSearch=source, siteRequest=request)
+
+        def active():
+            return (self.lyrics and self.lyrics['id'] == row['id'] and self.lyrics.get('siteRequest') == request
+                    and not self.main.closing)
+
+        def done(result):
+            if active():
+                links, _ = result
+                self.lyrics = dict(self.lyrics, siteSearch='')
+                self.verify_lyrics(row, dict(data, source=source, url=links[0] if links else '',
+                                            exact=bool(links)))
+                self.publish()
+
+        self.main.run_async(lambda: indexed_links(artist, title, source=source, cancelled=lambda: not active()),
+                            done, lambda _: done(([], [])))
 
     def verify_lyrics(self, row, data):
         from web_verification import GeniusVerification, ReruraVerification, genius_profile, rerura_profile

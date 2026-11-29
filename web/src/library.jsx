@@ -269,9 +269,26 @@ export function Albums({ state, action }) {
   </section>;
 }
 
+function LyricsKey({ name, configured, save }) {
+  const [key, setKey] = useState('');
+  return <form className="control-stack" onSubmit={async (event) => {
+    event.preventDefault();
+    if (await save({ key })) setKey('');
+  }}>
+    <label className="control-field"><span>Ключ {name}</span>
+      <input type="password" value={key} autoComplete="off" spellCheck={false} maxLength={256}
+        placeholder={configured ? 'Ключ сохранён в Windows' : 'Вставь ключ ' + name}
+        onChange={(event) => setKey(event.target.value)} />
+    </label>
+    <div className="control-row">
+      <Button type="submit" disabled={!key.trim()}>Сохранить ключ</Button>
+      {configured && <Button kind="danger-text" onClick={() => save({ remove: true })}>Удалить ключ</Button>}
+    </div>
+  </form>;
+}
+
 export function Settings({ state, action, control, musicService, setMusicService }) {
   const { preferences } = state;
-  const [geminiKey, setGeminiKey] = useState('');
   const change = (patch) => action('prefs', patch);
   return <section className="panel library-page settings-page">
     <div className="section-heading"><div><h1>Настройки</h1><p>Плеер, оформление и подключения</p></div></div>
@@ -295,24 +312,14 @@ export function Settings({ state, action, control, musicService, setMusicService
       </label>
       <p className="control-text">У сохранённой оценки появится кнопка для выгрузки PNG и копирования результата.</p>
     </section>
-    <section className="setting-group"><h3>Поиск текстов через Gemini</h3>
-      <form className="control-stack" onSubmit={async (event) => {
-        event.preventDefault();
-        if (await action('gemini-key', { key: geminiKey })) setGeminiKey('');
-      }}>
-        <label className="control-field"><span>Ключ Google AI Studio</span>
-          <input type="password" value={geminiKey} autoComplete="off" spellCheck={false} maxLength={256}
-            placeholder={state.gemini?.configured ? 'Ключ сохранён в Windows' : 'Вставь ключ Gemini'}
-            onChange={(event) => setGeminiKey(event.target.value)} />
-        </label>
-        <div className="control-row">
-          <Button type="submit" disabled={!geminiKey.trim()}>Сохранить ключ</Button>
-          {state.gemini?.configured && <Button kind="danger-text" onClick={() => action('gemini-key', { remove: true })}>
-            Удалить ключ
-          </Button>}
-        </div>
-      </form>
-      <p className="control-text">ИИ-поиск запускается по кнопке в окне текста песни и использует Google Search.</p>
+    <section className="setting-group"><h3>Поиск текстов песен</h3>
+      <p className="control-text">Tavily и Serper находят страницы Genius и ReRuRa. Gemini помогает выбрать совпадение.</p>
+      <LyricsKey name="Google AI Studio" configured={state.gemini?.configured}
+        save={(data) => action('gemini-key', data)} />
+      <LyricsKey name="Tavily" configured={state.lyricsIndex?.tavily}
+        save={(data) => action('lyrics-index-key', { ...data, provider: 'tavily' })} />
+      <LyricsKey name="Serper" configured={state.lyricsIndex?.serper}
+        save={(data) => action('lyrics-index-key', { ...data, provider: 'serper' })} />
     </section>
     <section className="setting-group"><h3>Музыкальные сервисы</h3>
       <p className="control-text">Движок VK и Яндекс Музыки {state.network?.ruRunning ? 'запущен' : 'недоступен'}.

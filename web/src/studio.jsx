@@ -16,9 +16,41 @@ function WaveBars({ peaks, className }) {
   </svg>;
 }
 
-function PlayerRange({ value, max, label, onCommit, tolerance = 0, peaks }) {
+function PlayerRange({ value, max, label, onCommit, tolerance = 0, peaks, live = false }) {
   const [drag, setDrag] = useState(null);
   const [pending, setPending] = useState(null);
+  const slider = useRef(null);
+  const volume = useRef({ sending: false, next: null });
+  const commitRef = useRef(onCommit);
+  useEffect(() => { commitRef.current = onCommit; }, [onCommit]);
+  const liveInput = React.useCallback(async (next) => {
+    setPending(next);
+    const current = volume.current;
+    current.next = next;
+    if (current.sending) return;
+    current.sending = true;
+    try {
+      while (current.next !== null) {
+        const latest = current.next;
+        current.next = null;
+        await commitRef.current(latest);
+      }
+    } finally {
+      current.sending = false;
+    }
+  }, []);
+  useEffect(() => {
+    if (!live || !slider.current) return;
+    const input = slider.current;
+    const wheel = (event) => {
+      if (!event.deltaY || event.ctrlKey) return;
+      event.preventDefault();
+      const next = Math.max(0, Math.min(max, Number(input.value) - Math.sign(event.deltaY) * 2));
+      if (next !== Number(input.value)) liveInput(next);
+    };
+    input.addEventListener('wheel', wheel, { passive: false });
+    return () => input.removeEventListener('wheel', wheel);
+  }, [live, liveInput, max]);
   useEffect(() => {
     if (pending !== null && Math.abs(value - pending) <= tolerance) setPending(null);
   }, [value, pending, tolerance]);
@@ -36,14 +68,18 @@ function PlayerRange({ value, max, label, onCommit, tolerance = 0, peaks }) {
     }
   }
   const progress = Math.max(0, Math.min(100, shown * 100 / (max || 1))) + '%';
-  const input = <input className="player-range" type="range" aria-label={label} disabled={max <= 0}
+  const input = <input ref={slider} className="player-range" type="range" aria-label={label} disabled={max <= 0}
     min={0} max={Math.max(1, max)} value={Math.min(shown, max || 1)}
     style={{ '--progress': progress }}
-    onChange={(event) => setDrag(Number(event.target.value))}
-    onPointerUp={(event) => commit(Number(event.currentTarget.value))}
+    onChange={(event) => {
+      const next = Number(event.target.value);
+      if (live) liveInput(next);
+      else setDrag(next);
+    }}
+    onPointerUp={(event) => { if (!live) commit(Number(event.currentTarget.value)); }}
     onPointerCancel={() => setDrag(null)}
     onKeyUp={(event) => {
-      if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) {
+      if (!live && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) {
         commit(Number(event.currentTarget.value));
       }
     }} onBlur={() => { if (drag !== null) commit(drag); }} />;
@@ -121,7 +157,7 @@ export function Player({ state, action, showLyrics, spectrum, accent }) {
       </div>
     </div>
     <div className="volume"><Volume2 size={16} aria-hidden="true" />
-      <PlayerRange value={player.volume} max={100} label="Громкость" onCommit={(value) => action('volume', { value })} />
+      <PlayerRange value={player.volume} max={100} label="Громкость" live onCommit={(value) => action('volume', { value })} />
     </div>
     {now && <div className="player-extra">
       <Button icon={BookOpen} kind="secondary" onClick={() => showLyrics(now)} title={player.lyricsStatus}>
@@ -218,7 +254,7 @@ function safeExternal(value) {
   return '';
 }
 
-export function Lyrics({ row, data, action, gemini, onClose, onConfigure }) {
+export function Lyrics({ row, data, action, gemini, lyricsIndex, onClose, onConfigure }) {
   const [artist, setArtist] = useState(row.artist || '');
   const [title, setTitle] = useState(trackName(row));
   const [manual, setManual] = useState('');
@@ -246,6 +282,8 @@ export function Lyrics({ row, data, action, gemini, onClose, onConfigure }) {
   const lookup = { id: row.id, artist, title };
   const ai = view?.ai;
   const [aiHint, setAiHint] = useState(false);
+  const searchReady = gemini?.configured || Object.values(lyricsIndex || {}).some(Boolean);
+  const siteLink = (site) => safeExternal(records.find((item) => item.source === site && item.recommended)?.sourceUrl);
   return <Modal title="Текст песни" onClose={onClose} wide modeless className="lyrics-dialog">
     <div className="lyrics-heading"><Artwork row={row} /><div><strong>{trackName(row)}</strong><p>{row.artist || row.viewer}</p></div></div>
     {refine && <form className="lyrics-search" onSubmit={(event) => { event.preventDefault(); action('lyrics-search', lookup); }}>
@@ -258,14 +296,16 @@ export function Lyrics({ row, data, action, gemini, onClose, onConfigure }) {
     <div className="control-row lyrics-actions">
       <Button icon={RotateCcw} aria-expanded={refine} onClick={() => setRefine(!refine)}>Уточнить поиск</Button>
       <Button icon={FileText} kind="secondary" onClick={() => setEditing(!editing)}>{editing ? 'Показать результат' : 'Вставить свой текст'}</Button>
-      <Button icon={ExternalLink} kind="subtle" onClick={() => action('lyrics-verify', {
-        ...lookup, url: result?.source === 'Genius' ? source : '',
-      })}>Открыть в Genius</Button>
-      <Button icon={ExternalLink} kind="subtle" onClick={() => action('lyrics-verify', {
-        ...lookup, source: 'ReRuRa', url: result?.source === 'ReRuRa' ? source : '',
-      })}>Открыть в ReRuRa</Button>
+      <Button icon={view?.siteSearch === 'Genius' ? LoaderCircle : ExternalLink} kind="subtle"
+        disabled={view?.siteSearch === 'Genius'} onClick={() => action('lyrics-verify', {
+          ...lookup, url: result?.source === 'Genius' ? source : siteLink('Genius'),
+        })}>{view?.siteSearch === 'Genius' ? 'Ищем страницу Genius…' : 'Открыть в Genius'}</Button>
+      <Button icon={view?.siteSearch === 'ReRuRa' ? LoaderCircle : ExternalLink} kind="subtle"
+        disabled={view?.siteSearch === 'ReRuRa'} onClick={() => action('lyrics-verify', {
+          ...lookup, source: 'ReRuRa', url: result?.source === 'ReRuRa' ? source : siteLink('ReRuRa'),
+        })}>{view?.siteSearch === 'ReRuRa' ? 'Ищем страницу ReRuRa…' : 'Открыть в ReRuRa'}</Button>
       <Button icon={ai?.loading ? LoaderCircle : Sparkles} kind="secondary" disabled={ai?.loading || !!ai?.opening}
-        onClick={() => gemini?.configured ? action('lyrics-ai', lookup) : setAiHint(true)}>
+        onClick={() => searchReady ? action('lyrics-ai', lookup) : setAiHint(true)}>
         {ai?.loading ? 'ИИ ищет…' : 'ИИ-поиск'}
       </Button>
       {row.source === 'SoundCloud' && <Button icon={FileText} kind="subtle"
@@ -275,14 +315,14 @@ export function Lyrics({ row, data, action, gemini, onClose, onConfigure }) {
         <Button aria-label="Увеличить текст" disabled={fontSize >= 24} onClick={() => setFontSize(fontSize + 1)}>А+</Button>
       </div>
     </div>
-    {aiHint && !gemini?.configured && <div className="control-row">
-      <p className="control-text">Для ИИ-поиска нужен ключ Google AI Studio.</p>
-      <Button onClick={onConfigure}>Подключить Gemini</Button>
+    {aiHint && !searchReady && <div className="control-row">
+      <p className="control-text">Подключи Gemini, Tavily или Serper в настройках.</p>
+      <Button onClick={onConfigure}>Настроить поиск</Button>
     </div>}
     {ai && <div className="control-stack">
       {(ai.loading || ai.opening) && <p className="control-text" role="status">
         {ai.opening ? 'Загружаем текст по найденной ссылке…' :
-          ai.model ? 'Поиск с ' + ai.model : 'Ищем страницы на Genius и ReRuRa…'}
+          ai.model ? 'Сопоставляем через ' + ai.model : 'Ищем страницы на Genius и ReRuRa…'}
       </p>}
       {ai.notice && <p className="control-text" role="status">{ai.notice}</p>}
       {ai.choices.length > 0 && <div className="lyrics-ai-links" aria-label="Найденные ссылки">

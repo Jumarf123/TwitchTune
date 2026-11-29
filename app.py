@@ -2642,10 +2642,13 @@ class Main(QMainWindow):
         self.player.setSource(QUrl.fromLocalFile(str(path)))
 
     def set_volume(self, value):
+        self.apply_volume(value)
+        save_config(APP, self.cfg)
+
+    def apply_volume(self, value):
         self.audio.setVolume(value / 100 * self.playback_gain)
         self.volume_label.setText(f'{value}%')
         self.cfg['volume'] = value
-        save_config(APP, self.cfg)
 
     def run_async(self, fn, done, failed=None):
         thread = QThread(self)

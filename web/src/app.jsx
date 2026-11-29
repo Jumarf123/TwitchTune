@@ -264,7 +264,8 @@ function App() {
         <Empty icon={Terminal} title="Событий пока нет" />}
     </Modal>}
     {lyricsRow && <Lyrics key={lyricsRow.id} row={lyricsRow} data={state.lyrics} action={action}
-      gemini={state.gemini} onClose={closeLyrics} onConfigure={() => { closeLyrics(); openPage('settings'); }} />}
+      gemini={state.gemini} lyricsIndex={state.lyricsIndex} onClose={closeLyrics}
+      onConfigure={() => { closeLyrics(); openPage('settings'); }} />}
     {resultRow && state.preferences.shareCards &&
       <ResultCard key={resultRow.id} row={resultRow} criteria={state.criteria} theme={themes[theme]}
         onClose={() => setResultRow(null)} />}

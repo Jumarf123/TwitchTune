@@ -7,17 +7,66 @@ from unittest.mock import Mock, patch
 
 from lyrics import LyricsError
 from lyrics_gemini import MODELS, find_lyrics_links, lyric_link, search_lyrics_links
+from lyrics_index import indexed_links
 from lyrics_rerura import ReruraProvider, ReruraVerificationRequired, rerura_record
 from lyrics_resolver import LyricsResolver
 from lyrics_sources import VKLyricsProvider
 from web_bridge import WebBridge
+from web_verification import GeniusVerification
 
 
 RERURA = 'https://rerura.com/russian/test-artist-test-song-123'
 GENIUS = 'https://genius.com/Test-artist-test-song-lyrics'
+ALMOST_DAWN = 'https://genius.com/Extrasensory-almost-dawn-lyrics'
+SOUNDCLOUD_TITLE = 'почти рассвет + animegirl88 + athysue'
 
 
 class LyricsExpansionTests(unittest.TestCase):
+    def test_indexes_find_direct_genius_page_with_translated_title_and_featured_artists(self):
+        title = 'экстрасенсорика (extrasensory) – почти рассвет (Almost Dawn) Lyrics'
+
+        def reply(url, *, json, headers, timeout, allow_redirects):
+            self.assertFalse(allow_redirects)
+            if 'tavily' in url:
+                self.assertEqual(json['include_domains'], ['genius.com'])
+                self.assertIn('"почти рассвет"', json['query'])
+                return Mock(status_code=200, json=Mock(return_value={'results': [
+                    {'title': title, 'url': ALMOST_DAWN + '/q/writer'},
+                    {'title': title, 'url': ALMOST_DAWN + '?ref=search'},
+                ]}))
+            self.assertIn('site:genius.com', json['q'])
+            return Mock(status_code=200, json=Mock(return_value={'organic': [
+                {'title': title, 'link': ALMOST_DAWN},
+                {'title': title + ' remix', 'link': 'https://genius.com/Extrasensory-almost-dawn-remix-lyrics'},
+            ]}))
+
+        with patch('lyrics_index.get_index_key', return_value='test-key'), \
+                patch('lyrics_index.requests.post', side_effect=reply):
+            links, issues = indexed_links('экстрасенсорика', SOUNDCLOUD_TITLE, source='Genius')
+        self.assertEqual(links, [ALMOST_DAWN])
+        self.assertEqual(issues, [])
+
+    def test_genius_import_accepts_direct_page_with_credits_in_soundcloud_title(self):
+        window = SimpleNamespace(expected=('экстрасенсорика', SOUNDCLOUD_TITLE), reading=True,
+                                 closed=False, target=ALMOST_DAWN, finish_read=Mock())
+        GeniusVerification.finish_genius(window, ALMOST_DAWN, json.dumps({
+            'title': 'почти рассвет (Almost Dawn) Lyrics', 'credits': 'extrasensory', 'text': 'Текст',
+        }))
+        window.finish_read.assert_called_once_with(ALMOST_DAWN, 'Текст')
+        window.finish_read.reset_mock()
+        GeniusVerification.finish_genius(window, ALMOST_DAWN, json.dumps({
+            'title': 'почти рассвет (Almost Dawn) Remix Lyrics', 'credits': 'extrasensory', 'text': 'Другой текст',
+        }))
+        window.finish_read.assert_not_called()
+
+    def test_index_matches_are_available_without_gemini_key(self):
+        native = Mock()
+        choices, notice = search_lyrics_links('', 'экстрасенсорика', SOUNDCLOUD_TITLE, native,
+                                             indexed=lambda: ([ALMOST_DAWN], []))
+        self.assertEqual(choices, [lyric_link(ALMOST_DAWN)])
+        self.assertIn('Tavily', notice)
+        native.assert_not_called()
+
     def test_gemini_fallbacks_keep_google_search_and_reject_untrusted_urls(self):
         replies = [Mock(status_code=503), Mock(status_code=429),
                    Mock(status_code=200, json=Mock(return_value={'candidates': [{'content': {'parts': [

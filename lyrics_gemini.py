@@ -177,24 +177,44 @@ def find_lyrics_links(key, artist, title, *, cancelled=lambda: False, using=lamb
     raise failure or ModelUnavailable('Gemini временно недоступен.')
 
 
-def search_lyrics_links(key, artist, title, source_links, *, cancelled=lambda: False, using=lambda _: None):
+def search_lyrics_links(key, artist, title, source_links, *, indexed=None, cancelled=lambda: False, using=lambda _: None):
+    if not title.strip():
+        raise LyricsError('Укажи название песни для поиска.')
+    problems = []
+    if indexed and not cancelled():
+        using('')
+        links, problems = indexed()
+        if links and not cancelled():
+            return rank_lyrics_links(key, artist, title, links, 'Страницы найдены через Tavily или Serper.',
+                                     cancelled, using, ranked_fallback=True)
+    if not key:
+        notice = ' '.join(problems)
+        return rank_lyrics_links('', artist, title, source_links(), notice, cancelled, using)
     try:
-        return find_lyrics_links(key, artist, title, cancelled=cancelled, using=using), ''
-    except ModelUnavailable as error:
-        notice = str(error) if isinstance(error, QuotaExceeded) else 'Поиск через Gemini временно недоступен.'
+        links = find_lyrics_links(key, artist, title, cancelled=cancelled, using=using)
+        if links:
+            return links, ''
+        notice = ''
+    except LyricsError as error:
+        notice = str(error)
 
     if cancelled():
         return [], ''
     using('')
+    return rank_lyrics_links(key, artist, title, source_links(), ' '.join(filter(None, [*problems, notice])),
+                             cancelled, using)
+
+
+def rank_lyrics_links(key, artist, title, links, notice, cancelled, using, *, ranked_fallback=False):
     candidates = {}
-    for url in source_links():
+    for url in links:
         if candidate := lyric_link(url):
             candidates[candidate['url']] = candidate
     if cancelled() or not candidates:
         return [], '' if cancelled() else notice
 
     # Flash-Lite can quickly compare a small list without using the grounding quota.
-    for model in reversed(MODELS):
+    for model in reversed(MODELS) if key else ():
         if cancelled():
             return [], ''
         using(model)
@@ -205,10 +225,16 @@ def search_lyrics_links(key, artist, title, source_links, *, cancelled=lambda: F
         except LyricsError:
             break
         selected = lyric_links(data, cancelled, allowed_urls=candidates)
-        return selected, notice + (' TwitchTune нашёл страницы, а Gemini проверил совпадения.' if selected
-                                   else ' Gemini не подтвердил совпадение найденных страниц.')
+        if selected:
+            return selected, (notice + ' Gemini проверил совпадения.').strip()
+        if not ranked_fallback:
+            return [], (notice + ' Gemini не подтвердил совпадение найденных страниц.').strip()
+        break
 
+    if cancelled():
+        return [], ''
     choices = {}
     for choice in candidates.values():
         choices.setdefault(choice['source'], choice)
-    return list(choices.values()), notice + ' TwitchTune нашёл эти страницы самостоятельно.'
+    suffix = '' if ranked_fallback else ' TwitchTune нашёл эти страницы самостоятельно.'
+    return list(choices.values()), (notice + suffix).strip()
