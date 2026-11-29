@@ -158,8 +158,18 @@ test('production browser: import, playback, original review, beat, lyrics, histo
       const rect = document.querySelector('.modal.modeless').getBoundingClientRect();
       return rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight;
     });
-    await lyrics.getByRole('button', { name: 'Закрыть', exact: true }).click();
     await page.setViewportSize({ width: 1365, height: 653 });
+    await lyrics.getByRole('button', { name: 'Увеличить текст' }).click();
+    await lyricsText.evaluate((node) => { node.scrollTop = 100; });
+    await lyrics.getByRole('button', { name: 'Закрыть', exact: true }).click();
+    await lyrics.waitFor({ state: 'hidden' });
+    await waitState(async () => (await (await fetch('/api/state')).json()).lyrics === null);
+    await review().getByRole('button', { name: 'Текст песни' }).click();
+    await lyricsText.waitFor();
+    assert.deepEqual(await lyricsText.evaluate((node) => ({
+      manual: node.textContent.includes('Мой текст'), fontSize: getComputedStyle(node).fontSize, scrollTop: node.scrollTop,
+    })), { manual: true, fontSize: '17px', scrollTop: 100 });
+    await lyrics.getByRole('button', { name: 'Закрыть', exact: true }).click();
 
     let releaseVolume, volumeReceived;
     const hold = new Promise((resolve) => { releaseVolume = resolve; });

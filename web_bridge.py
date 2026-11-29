@@ -4,6 +4,7 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 import json
 import logging
+import sqlite3
 import time
 
 from PySide6.QtCore import QObject, QTimer, Qt, QUrl, Signal, Slot
@@ -621,8 +622,24 @@ class WebBridge(QObject):
             raise ValueError('Запись не найдена.')
         if action == 'lyrics-close':
             if self.lyrics and self.lyrics['id'] == ident:
+                reading = data.get('reading')
+                if isinstance(reading, dict):
+                    size, offset = reading.get('fontSize'), reading.get('scrollTop')
+                    key = reading.get('key')
+                    self.lyrics['reading'] = {
+                        'fontSize': max(12, min(24, size)) if type(size) is int else 16,
+                        'scrollTop': max(0, min(5_000_000, offset)) if type(offset) is int else 0,
+                        'key': key if any(record['key'] == key for record in self.lyrics['records']) else '',
+                    }
+                self.remember_lyrics()
                 self.lyrics = None
                 self.close_verification()
+        elif action == 'lyrics-select':
+            key = data.get('key')
+            if (self.lyrics and self.lyrics['id'] == ident
+                    and any(record['key'] == key for record in self.lyrics['records'])):
+                self.lyrics['preferred'] = key
+                self.remember_lyrics()
         elif action == 'lyrics-save':
             value = str(data.get('text', '')).strip()
             if len(value) > 100000:
@@ -632,6 +649,10 @@ class WebBridge(QObject):
                 self.main.start_lyrics_lookup(self.main.store.get(ident))
             self.notify('Текст сохранён' if value else 'Ручной текст удалён')
             self.open_lyrics(self.main.store.get(ident))
+            if value:
+                self.lyrics['preferred'] = next(
+                    record['key'] for record in self.lyrics['records'] if record['source'] == 'Вручную')
+            self.remember_lyrics()
         elif action == 'lyrics-open':
             self.open_lyrics(row)
         elif action == 'lyrics-search':
@@ -653,23 +674,46 @@ class WebBridge(QObject):
             raise ValueError('Действие недоступно.')
 
     def open_lyrics(self, row):
-        artist, title = song_query(row)
-        text = row.get('manual_lyrics') or row.get('submitted_lyrics') or ''
-        records = []
-        if text:
-            records = [dict(artistName=artist, trackName=title, plainLyrics=text,
-                            source='Вручную' if row.get('manual_lyrics') else 'От зрителя')]
-        elif row.get('description_lyrics'):
-            records = [lyrics_record(row)]
-        elif row['id'] == self.main.playing_track_id():
-            records = self.main.lyrics_candidates or []
+        track_artist, track_title = song_query(row)
+        saved = self.main.store.read_lyrics_reader(row['id'])
+        artist, title = track_artist, track_title
+        saved_title = saved.get('title', '')
+        if saved_title and not saved_title.startswith(('http://', 'https://')):
+            artist, title = saved.get('artist', track_artist), saved_title
+        local = [dict(artistName=track_artist, trackName=track_title, plainLyrics=row[field], source=source)
+                 for field, source in (('manual_lyrics', 'Вручную'), ('submitted_lyrics', 'От зрителя'))
+                 if row.get(field)]
+        if row.get('description_lyrics'):
+            local.append(lyrics_record(row))
+        cached = [dict(record, cachedCopy=not record.get('needsVerification')) for record in saved.get('records', [])]
+        playing = []
+        if row['id'] == self.main.playing_track_id():
+            playing = [record for record in self.main.lyrics_candidates or []
+                       if record.get('source') not in ('Вручную', 'От зрителя')]
+        records = merge_lyrics(lyrics_view(row, local, artist, title), cached, lyrics_view(row, playing, artist, title))
+        preferred = saved.get('preferred', '')
+        generation = self.next_lyrics_revision()
+        ai = saved.get('ai')
         self.lyrics = {'id': row['id'], 'artist': artist, 'title': title or row['title'],
                        'manual': row.get('manual_lyrics') or '',
-                       'records': lyrics_view(row, records, artist, title), 'error': '',
-                       'loading': False, 'generation': self.next_lyrics_revision(), 'ai': None,
-                       'preferred': ''}
-        if row.get('submitted_lyrics') != '' and title:
+                       'records': records, 'error': '', 'loading': False, 'generation': generation,
+                       'ai': dict(ai, id=generation, loading=False, error='') if ai else None,
+                       'preferred': preferred if any(record['key'] == preferred for record in records) else '',
+                       'reading': saved.get('reading', {})}
+        if not (cached or ai or row.get('manual_lyrics')) and row.get('submitted_lyrics') != '' and title:
             self.search_lyrics(row, artist, title, force=False)
+
+    def remember_lyrics(self):
+        view = self.lyrics
+        state = {field: view[field] for field in ('artist', 'title', 'preferred', 'reading') if field in view}
+        state['records'] = [record for record in view['records'] if record['source'] not in ('Вручную', 'От зрителя')]
+        ai = view.get('ai')
+        if ai and ai.get('choices'):
+            state['ai'] = {field: ai[field] for field in ('artist', 'title', 'choices', 'notice') if field in ai}
+        try:
+            self.main.store.save_lyrics_reader(view['id'], state)
+        except (OSError, sqlite3.Error):
+            logging.warning('Не удалось сохранить окно текста песни', exc_info=True)
 
     def next_lyrics_revision(self):
         self.lyrics_revision += 1
@@ -679,6 +723,7 @@ class WebBridge(QObject):
         if not title.strip():
             raise ValueError('Укажи название песни.')
         generation = self.next_lyrics_revision()
+        same_query = (self.lyrics['artist'], self.lyrics['title']) == (artist, title)
         self.lyrics = dict(self.lyrics, artist=artist, title=title, loading=True, generation=generation, error='')
 
         def active():
@@ -689,8 +734,12 @@ class WebBridge(QObject):
                 current = self.lyrics['records']
                 pinned = [record for record in current if record['source'] in ('Вручную', 'От зрителя')
                           or record['key'] == self.lyrics.get('preferred')]
+                if records:
+                    current = merge_lyrics(pinned, records, current if same_query else [])
                 self.lyrics = dict(self.lyrics, loading=not complete, error=error,
-                                   records=merge_lyrics(pinned, records) if records else current)
+                                   records=current)
+                if records or complete:
+                    self.remember_lyrics()
                 self.publish()
 
         def lookup():
@@ -750,6 +799,7 @@ class WebBridge(QObject):
             selected, notice = result or ([], '')
             self.lyrics = dict(self.lyrics, ai=dict(self.lyrics['ai'], loading=False, choices=selected,
                 notice=notice, error=error or ('' if selected else 'Прямые ссылки на эту песню не найдены.')))
+            self.remember_lyrics()
             if len(selected) == 1:
                 self.load_ai_lyrics(row, selected[0])
             self.publish()
@@ -806,7 +856,8 @@ class WebBridge(QObject):
         records = lyrics_view(row, [record], artist, title)
         if records:
             self.lyrics = dict(self.lyrics, records=merge_lyrics(records, self.lyrics['records']),
-                               preferred=records[0]['key'], error='')
+                               preferred=records[0]['key'], artist=artist, title=title, error='')
+            self.remember_lyrics()
 
     def close_verification(self):
         if self.verification:

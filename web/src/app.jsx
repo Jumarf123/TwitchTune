@@ -165,11 +165,12 @@ function App() {
   }
 
   function showLyrics(row) {
-    setLyricsRow(row);
+    if (lyricsRow?.id === row.id) return;
+    setLyricsRow({ ...row, previousLyricsGeneration: state?.lyrics?.generation ?? 0 });
     action('lyrics-open', { id: row.id });
   }
-  function closeLyrics() {
-    action('lyrics-close', { id: lyricsRow.id });
+  function closeLyrics(reading) {
+    action('lyrics-close', { id: lyricsRow.id, reading });
     setLyricsRow(null);
   }
 
@@ -265,7 +266,7 @@ function App() {
     </Modal>}
     {lyricsRow && <Lyrics key={lyricsRow.id} row={lyricsRow} data={state.lyrics} action={action}
       gemini={state.gemini} lyricsIndex={state.lyricsIndex} onClose={closeLyrics}
-      onConfigure={() => { closeLyrics(); openPage('settings'); }} />}
+      onConfigure={(reading) => { closeLyrics(reading); openPage('settings'); }} />}
     {resultRow && state.preferences.shareCards &&
       <ResultCard key={resultRow.id} row={resultRow} criteria={state.criteria} theme={themes[theme]}
         onClose={() => setResultRow(null)} />}

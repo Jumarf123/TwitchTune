@@ -133,6 +133,9 @@ class QueueStore:
             queue_id TEXT DEFAULT '', retry_after REAL DEFAULT 0, error TEXT DEFAULT '')""")
         self.db.execute('CREATE TABLE IF NOT EXISTS deleted_redemptions (redemption TEXT PRIMARY KEY)')
         self.db.execute('CREATE TABLE IF NOT EXISTS lyrics_cache (cache_key TEXT PRIMARY KEY,payload TEXT,updated REAL)')
+        self.db.execute('CREATE TABLE IF NOT EXISTS lyrics_reader (queue_id TEXT PRIMARY KEY, payload TEXT NOT NULL)')
+        self.db.execute('''CREATE TRIGGER IF NOT EXISTS delete_lyrics_reader AFTER DELETE ON queue
+            BEGIN DELETE FROM lyrics_reader WHERE queue_id=OLD.id; END''')
         for r in self.db.execute("SELECT id, viewer FROM queue WHERE viewer_key='' OR viewer_key IS NULL").fetchall():
             key = 'name:' + r['viewer'].strip().casefold()
             self.db.execute('UPDATE queue SET viewer_key=? WHERE id=?', (key, r['id']))
@@ -378,6 +381,25 @@ class QueueStore:
             with self.db:
                 self.db.execute('INSERT OR REPLACE INTO lyrics_cache VALUES(?,?,?)',(key,json.dumps(saved,ensure_ascii=False),time.time()))
                 self.db.execute('DELETE FROM lyrics_cache WHERE cache_key NOT IN (SELECT cache_key FROM lyrics_cache ORDER BY updated DESC LIMIT 500)')
+
+    def read_lyrics_reader(self, ident):
+        with self.lock:
+            row = self.db.execute('SELECT payload FROM lyrics_reader WHERE queue_id=?', (ident,)).fetchone()
+        if row:
+            try:
+                state = json.loads(row['payload'])
+                if isinstance(state, dict):
+                    return state
+            except ValueError:
+                pass
+        return {}
+
+    def save_lyrics_reader(self, ident, state):
+        with self.lock, self.db:
+            self.db.execute('''INSERT INTO lyrics_reader(queue_id, payload)
+                SELECT id, ? FROM queue WHERE id=?
+                ON CONFLICT(queue_id) DO UPDATE SET payload=excluded.payload''',
+                (json.dumps(state, ensure_ascii=False), ident))
 
     def update(self, ident, **values):
         allowed = {'title', 'status', 'path', 'error', 'replacement', 'position', 'artist', 'track', 'duration', 'cover_url', 'cover_path', 'description_lyrics', 'description_checked','soundcloud_description','manual_lyrics', 'recording_hash', 'recording_url'}

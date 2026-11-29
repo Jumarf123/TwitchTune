@@ -2,10 +2,13 @@ import json
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
-from types import SimpleNamespace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import MethodType, SimpleNamespace
 from unittest.mock import Mock, patch
 
 from lyrics import LyricsError
+from core import QueueStore
 from lyrics_gemini import MODELS, find_lyrics_links, lyric_link, search_lyrics_links
 from lyrics_index import indexed_links
 from lyrics_rerura import ReruraProvider, ReruraVerificationRequired, rerura_record
@@ -130,7 +133,7 @@ class LyricsExpansionTests(unittest.TestCase):
         for links in ([one], [one, two]):
             bridge = SimpleNamespace(lyrics={'id': 'track', 'artist': 'Artist', 'title': 'Song', 'ai': {}},
                 main=SimpleNamespace(closing=False, run_async=synchronous), next_lyrics_revision=lambda: 1,
-                publish=Mock(), load_ai_lyrics=Mock())
+                publish=Mock(), load_ai_lyrics=Mock(), remember_lyrics=Mock())
             with patch('web_bridge.get_gemini_key', return_value='x'*32), \
                     patch('web_bridge.search_lyrics_links', return_value=(links, '')):
                 WebBridge.search_ai_lyrics(bridge, row, {})
@@ -140,6 +143,50 @@ class LyricsExpansionTests(unittest.TestCase):
                 bridge.load_ai_lyrics.assert_called_once_with(row, one)
             else:
                 bridge.load_ai_lyrics.assert_not_called()
+
+    def test_lyrics_reader_recovers_imported_text_selection_and_links_after_restart(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'queue.sqlite'
+            store = QueueStore(path)
+            ident = store.add('https://soundcloud.com/artist/song')
+            store.update(ident, artist='Artist', track='Song', title='Song', manual_lyrics='Мой текст')
+            row = store.get(ident)
+            bridge = SimpleNamespace(main=SimpleNamespace(store=store, playing_track_id=lambda: None),
+                                     next_lyrics_revision=lambda: 5, search_lyrics=Mock(), close_verification=Mock())
+            bridge.remember_lyrics = MethodType(WebBridge.remember_lyrics, bridge)
+            WebBridge.open_lyrics(bridge, row)
+            bridge.lyrics['ai'] = {'id': 3, 'artist': 'Artist', 'title': 'Refined Song', 'loading': False,
+                                   'opening': GENIUS, 'choices': [lyric_link(GENIUS), lyric_link(RERURA)]}
+            WebBridge.use_lyrics(bridge, row, {'artistName': 'Artist', 'trackName': 'Refined Song',
+                                 'source': 'Genius', 'sourceUrl': GENIUS, 'plainLyrics': 'Текст из Genius'},
+                                 'Artist', 'Refined Song')
+            selected = bridge.lyrics['preferred']
+            reading = {'key': selected, 'fontSize': 20, 'scrollTop': 120}
+            WebBridge.lyrics_action(bridge, 'lyrics-close', ident, {'reading': reading})
+            store.db.close()
+
+            store = QueueStore(path)
+            try:
+                bridge.main.store = store
+                WebBridge.open_lyrics(bridge, store.get(ident))
+                view = bridge.lyrics
+                self.assertEqual(view['title'], 'Refined Song')
+                self.assertEqual(view['preferred'], selected)
+                self.assertEqual(view['reading'], reading)
+                self.assertEqual([record['plainLyrics'] for record in view['records']], ['Мой текст', 'Текст из Genius'])
+                self.assertEqual(view['ai']['choices'], [lyric_link(GENIUS), lyric_link(RERURA)])
+                self.assertNotIn('opening', view['ai'])
+                self.assertFalse(view['ai']['loading'])
+                bridge.search_lyrics.assert_not_called()
+
+                manual = view['records'][0]['key']
+                WebBridge.lyrics_action(bridge, 'lyrics-select', ident, {'key': manual})
+                WebBridge.open_lyrics(bridge, store.get(ident))
+                self.assertEqual(bridge.lyrics['preferred'], manual)
+                store.delete(ident)
+                self.assertEqual(store.read_lyrics_reader(ident), {})
+            finally:
+                store.db.close()
 
     def test_rerura_uses_song_search_form_and_only_exact_version(self):
         provider = ReruraProvider()
