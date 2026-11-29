@@ -1,3 +1,4 @@
+import json
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
@@ -5,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from lyrics import LyricsError
-from lyrics_gemini import MODELS, find_lyrics_links, lyric_link
+from lyrics_gemini import MODELS, find_lyrics_links, lyric_link, search_lyrics_links
 from lyrics_rerura import ReruraProvider, ReruraVerificationRequired, rerura_record
 from lyrics_resolver import LyricsResolver
 from lyrics_sources import VKLyricsProvider
@@ -37,6 +38,38 @@ class LyricsExpansionTests(unittest.TestCase):
                 find_lyrics_links('x'*32, 'Test Artist', 'Test Song')
         post.assert_called_once()
 
+    def test_search_quota_falls_back_to_gemini_without_grounding(self):
+        replies = [Mock(status_code=429) for _ in MODELS]
+        replies.append(Mock(status_code=200, json=Mock(return_value={'candidates': [
+            {'content': {'parts': [{'text': f'https://genius.com/Invented-lyrics\n{GENIUS}\n{RERURA}'}]}}
+        ]})))
+        with patch('lyrics_gemini.requests.post', side_effect=replies) as post:
+            choices, notice = search_lyrics_links('x'*32, 'Test Artist', 'Test Song',
+                                                lambda: [GENIUS, RERURA, 'https://example.com'])
+        self.assertEqual([choice['url'] for choice in choices], [GENIUS, RERURA])
+        self.assertIn('Google Search через Gemini вернул 429', notice)
+        self.assertIn('Gemini проверил совпадения', notice)
+        payload = post.call_args.kwargs['json']
+        self.assertNotIn('tools', payload)
+        self.assertEqual(json.loads(payload['contents'][0]['parts'][0]['text'])['urls'], [GENIUS, RERURA])
+
+    def test_total_gemini_quota_keeps_provider_links_visible(self):
+        with patch('lyrics_gemini.requests.post', return_value=Mock(status_code=429)) as post:
+            choices, notice = search_lyrics_links('x'*32, 'Test Artist', 'Test Song', lambda: [GENIUS])
+        self.assertEqual(choices, [lyric_link(GENIUS)])
+        self.assertIn('самостоятельно', notice)
+        self.assertEqual(post.call_count, 2 * len(MODELS))
+
+    def test_page_links_reuse_exact_results_when_other_provider_is_blocked(self):
+        resolver = LyricsResolver(Mock())
+        self.addCleanup(resolver.pool.shutdown)
+        resolver.genius = Mock()
+        resolver.rerura = Mock(links=Mock(side_effect=LyricsError('Нет доступа')))
+        records = [{'source': 'Genius', 'sourceUrl': GENIUS, 'artistName': 'Test Artist', 'trackName': 'Test Song'}]
+        self.assertEqual(resolver.search_page_links('Test Artist', 'Test Song', records), [GENIUS])
+        resolver.genius.candidates.assert_not_called()
+        resolver.rerura.links.assert_called_once()
+
     def test_single_ai_link_is_loaded_and_two_links_are_offered(self):
         row = {'id': 'track'}
         one = {'source': 'Genius', 'url': GENIUS}
@@ -50,7 +83,7 @@ class LyricsExpansionTests(unittest.TestCase):
                 main=SimpleNamespace(closing=False, run_async=synchronous), next_lyrics_revision=lambda: 1,
                 publish=Mock(), load_ai_lyrics=Mock())
             with patch('web_bridge.get_gemini_key', return_value='x'*32), \
-                    patch('web_bridge.find_lyrics_links', return_value=links):
+                    patch('web_bridge.search_lyrics_links', return_value=(links, '')):
                 WebBridge.search_ai_lyrics(bridge, row, {})
             self.assertEqual(bridge.lyrics['ai']['choices'], links)
             self.assertFalse(bridge.lyrics['ai']['loading'])

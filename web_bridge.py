@@ -16,7 +16,7 @@ from audio_visualizer import BANDS
 from browser_session import SESSION_BROWSERS
 from recording_identity import mp3_recording_hash, recording_keys
 from lyrics import LyricsError, exact_match, plain_text, song_query
-from lyrics_gemini import MODELS, find_lyrics_links, get_gemini_key, lyric_link, save_gemini_key
+from lyrics_gemini import MODELS, get_gemini_key, lyric_link, save_gemini_key, search_lyrics_links
 from lyrics_rerura import ROOT as RERURA_URL, ReruraVerificationRequired
 from media import recover_soundcloud_artist, soundcloud_lyrics
 from soundcloud_text import lyrics_record
@@ -620,7 +620,7 @@ class WebBridge(QObject):
             choices = (self.lyrics.get('ai') or {}).get('choices', []) if self.lyrics and self.lyrics['id'] == ident else []
             choice = next((choice for choice in choices if choice['url'] == data.get('url')), None)
             if not choice:
-                raise ValueError('Этой ссылки нет среди результатов Gemini.')
+                raise ValueError('Этой ссылки нет среди результатов поиска.')
             self.load_ai_lyrics(row, choice)
         else:
             raise ValueError('Действие недоступно.')
@@ -716,18 +716,28 @@ class WebBridge(QObject):
         def using(model):
             self.main.incoming.emit('callback', (update_model, model))
 
-        def done(choices=None, error=''):
+        def done(result=None, error=''):
             if not active():
                 return
-            selected = choices or []
+            selected, notice = result or ([], '')
             self.lyrics = dict(self.lyrics, ai=dict(self.lyrics['ai'], loading=False, choices=selected,
-                error=error or ('' if selected else 'Gemini не нашёл прямых ссылок на эту песню.')))
+                notice=notice, error=error or ('' if selected else 'Прямые ссылки на эту песню не найдены.')))
             if len(selected) == 1:
                 self.load_ai_lyrics(row, selected[0])
             self.publish()
 
-        self.main.run_async(lambda: find_lyrics_links(key, artist, title, cancelled=lambda: not active(), using=using),
-                            done, lambda error: done(error=str(error)))
+        def lookup():
+            cancelled = lambda: not active()
+
+            def source_links():
+                if cancelled():
+                    return []
+                records = (self.lyrics or {}).get('records', [])
+                return self.main.lyrics_resolver.search_page_links(artist, title, records, cancelled=cancelled)
+
+            return search_lyrics_links(key, artist, title, source_links, cancelled=cancelled, using=using)
+
+        self.main.run_async(lookup, done, lambda error: done(error=str(error)))
 
     def load_ai_lyrics(self, row, choice):
         ai = self.lyrics['ai']

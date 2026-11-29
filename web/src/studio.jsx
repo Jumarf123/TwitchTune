@@ -281,9 +281,11 @@ export function Lyrics({ row, data, action, gemini, onClose, onConfigure }) {
     </div>}
     {ai && <div className="control-stack">
       {(ai.loading || ai.opening) && <p className="control-text" role="status">
-        {ai.opening ? 'Загружаем текст по найденной ссылке…' : 'Ищет ' + ai.model}
+        {ai.opening ? 'Загружаем текст по найденной ссылке…' :
+          ai.model ? 'Поиск с ' + ai.model : 'Ищем страницы на Genius и ReRuRa…'}
       </p>}
-      {ai.choices.length > 0 && <div className="lyrics-ai-links" aria-label="Ссылки Gemini">
+      {ai.notice && <p className="control-text" role="status">{ai.notice}</p>}
+      {ai.choices.length > 0 && <div className="lyrics-ai-links" aria-label="Найденные ссылки">
         {ai.choices.map((item) => <div key={item.url} className="lyrics-ai-link">
           <Button disabled={!!ai.opening} onClick={() => action('lyrics-ai-open', { id: row.id, url: item.url })}>
             Загрузить с {item.source}

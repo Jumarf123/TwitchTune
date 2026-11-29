@@ -195,7 +195,7 @@ class ReruraProvider:
         html = self.fetch(url, cancelled=cancelled)
         return rerura_record(url, html, artist, title) if html else None
 
-    def search(self, artist, title, duration=0, *, cancelled=lambda: False):
+    def links(self, artist, title, *, cancelled=lambda: False):
         query = ' '.join((artist, title)).strip()
         if not query or cancelled():
             return []
@@ -226,8 +226,11 @@ class ReruraProvider:
             url = rerura_url(urljoin(ROOT, href) if self.search_form else href)
             if url and rerura_matches(urlsplit(url).path, artist, title):
                 links[url] = None
+        return list(links)[:2]
+
+    def search(self, artist, title, duration=0, *, cancelled=lambda: False):
         results = []
-        for url in list(links)[:2]:
+        for url in self.links(artist, title, cancelled=cancelled):
             if cancelled():
                 break
             try:

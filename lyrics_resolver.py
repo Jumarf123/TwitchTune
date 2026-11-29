@@ -30,6 +30,34 @@ class LyricsResolver:
         self.source_lock=threading.Lock();self.scans=OrderedDict()
         self.pool=ThreadPoolExecutor(max_workers=8, thread_name_prefix='lyrics')
 
+    def search_page_links(self, artist, title, records=(), *, cancelled=lambda: False):
+        links = {'Genius': [], 'ReRuRa': []}
+        for record in records:
+            source, url = record.get('source'), record.get('sourceUrl')
+            if source in links and url and exact_match(record, artist, title):
+                links[source].append(url)
+        if cancelled():
+            return []
+        deadline = time.monotonic() + 8
+        expired = lambda: cancelled() or time.monotonic() >= deadline
+        providers = {
+            'Genius': lambda: [item[-1] for item in self.genius.candidates(artist, title, cancelled=expired)],
+            'ReRuRa': lambda: self.rerura.links(artist, title, cancelled=expired),
+        }
+        pending = {self.pool.submit(search): source for source, search in providers.items() if not links[source]}
+        while pending and not expired():
+            completed, _ = wait(pending, timeout=max(0, min(.14, deadline - time.monotonic())),
+                                return_when=FIRST_COMPLETED)
+            for future in completed:
+                source = pending.pop(future)
+                try:
+                    links[source] = future.result()
+                except LyricsError:
+                    continue
+        for future in pending:
+            future.cancel()
+        return [] if cancelled() else [url for urls in links.values() for url in urls[:2]]
+
     def search_sources(self, artist, title, duration=0, *, row=None, force=False,
                        cancelled=lambda:False, progress=lambda _: None):
         row = row or {}

@@ -143,7 +143,7 @@ class GeniusProvider:
         except requests.RequestException:
             self.blocked_until=max(self.blocked_until,time.monotonic()+15)
             raise LyricsError('Не удалось связаться с Genius.') from None
-    def search(self,artist,title,duration=0,*,cancelled=lambda:False):
+    def candidates(self,artist,title,*,cancelled=lambda:False):
         if cancelled():return []
         try:
             data=json.loads(self.fetch('https://genius.com/api/search/song',{'q':(artist+' '+title).strip(),'per_page':5},cancelled))
@@ -171,8 +171,11 @@ class GeniusProvider:
             versions=GENIUS_VERSIONS
             if (set(normalized(name).split()) & versions)!=(set(normalized(title).split()) & versions):continue
             candidates.append((similarity+artist_match,record,name,performer,url))
+        return sorted(candidates,key=lambda x:x[0],reverse=True)[:2]
+
+    def search(self,artist,title,duration=0,*,cancelled=lambda:False):
         results=[]
-        for _,record,name,performer,url in sorted(candidates,key=lambda x:x[0],reverse=True)[:2]:
+        for _,record,name,performer,url in self.candidates(artist,title,cancelled=cancelled):
             if cancelled():return []
             parser=GeniusHTML()
             try:parser.feed(self.fetch(url,cancelled=cancelled))
