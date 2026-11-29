@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, quote, unquote, urlencode, urljoin, urlsplit
 
 import requests
 
-from lyrics import LyricsError, normalized, plain_text
+from lyrics import LyricsError, lyric_search_title, normalized, plain_text
 
 ROOT = 'https://rerura.com'
 HOSTS = ('rerura.com', 'www.rerura.com')
@@ -38,7 +38,7 @@ def rerura_url(url):
 def rerura_matches(label, artist, title):
     tokens = set(normalized(unquote(label).replace('-', ' ')).split())
     versions = {'live', 'remix', 'cover', 'translation', 'ремикс', 'перевод', 'кавер'}
-    wanted_title = set(normalized(title).split())
+    wanted_title = set(normalized(lyric_search_title(artist, title)[0]).split())
     wanted_artist = set(normalized(artist).split())
     return (bool(wanted_title) and wanted_title <= tokens and wanted_artist <= tokens
             and tokens & versions == (wanted_title | wanted_artist) & versions)

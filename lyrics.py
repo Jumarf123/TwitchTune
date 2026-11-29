@@ -10,6 +10,10 @@ from difflib import SequenceMatcher
 import requests
 
 
+LYRICS_VERSIONS = {'live', 'remix', 'cover', 'slowed', 'sped', 'translation', 'перевод', 'ремикс',
+                   'instrumental', 'acoustic', 'караоке', 'кавер'}
+
+
 class LyricsError(RuntimeError):
     pass
 
@@ -29,6 +33,21 @@ def song_query(row):
             artist = artist or parts[0].strip()
             title = parts[1].strip()
     return artist[:200], title[:300]
+
+
+def lyric_search_title(artist, title):
+    """Separate song names from explicit credits appended by an uploader."""
+    name, *featured = re.split(r'\s+\+\s+', title.strip())
+    artist = artist.strip().lstrip('@')
+    if artist:
+        tail = re.fullmatch(r'(.+?)\s+(?:[-–—]\s+)?@?' + re.escape(artist) +
+                            r'(?:\s+(?:and|feat\.?|ft\.?|with|x|&|и)\s+(.+?))?(?:\s+((?:19|20)\d{2}))?',
+                            name, flags=re.I)
+        if tail and (tail[2] or tail[3]) and not set(normalized(tail[2] or '').split()) & LYRICS_VERSIONS:
+            name = tail[1]
+            if tail[2]:
+                featured.insert(0, tail[2])
+    return name, ' '.join(featured)
 
 
 def plain_text(record):

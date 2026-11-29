@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AudioLines, BookOpen, CircleCheck, ExternalLink, FileText,
+import { AudioLines, BookOpen, CircleCheck, Ellipsis, ExternalLink, FileText,
   LoaderCircle, Music2, Pause, Play, RotateCcw, Share2, SkipBack, SkipForward, SlidersHorizontal, Sparkles, Volume2, X } from 'lucide-react';
 import { Artwork, Button, Empty, IconButton, Modal } from './ui';
 import { clock, draftFor, rating, totalScore, trackName } from './model';
@@ -261,6 +261,7 @@ export function Lyrics({ row, data, action, gemini, lyricsIndex, onClose, onConf
   const [edited, setEdited] = useState(false);
   const [editing, setEditing] = useState(false);
   const [refine, setRefine] = useState(false);
+  const [more, setMore] = useState(false);
   const [selection, setSelection] = useState(null);
   const view = data?.id === row.id && data.generation > (row.previousLyricsGeneration ?? 0) ? data : null;
   const [adjustedSize, setFontSize] = useState(null);
@@ -292,8 +293,48 @@ export function Lyrics({ row, data, action, gemini, lyricsIndex, onClose, onConf
   const [aiHint, setAiHint] = useState(false);
   const searchReady = gemini?.configured || Object.values(lyricsIndex || {}).some(Boolean);
   const siteLink = (site) => safeExternal(records.find((item) => item.source === site && item.recommended)?.sourceUrl);
+  const hasText = result && !result.needsVerification && !result.descriptionFallback;
+  const aiChoices = ai?.choices?.length > 0 && <div className="control-row lyrics-ai-links" aria-label="Найденные ссылки">
+    {ai.choices.map((item) => <Button key={item.url} title={item.url} disabled={!!ai.opening}
+      onClick={() => { setMore(false); action('lyrics-ai-open', { id: row.id, url: item.url }); }}>
+      Загрузить с {item.source}
+    </Button>)}
+  </div>;
+  const sourcePicker = (records.length > 1 || records.length === 1 && !result) &&
+    <select className="lyrics-source-picker" aria-label="Источник текста" value={result?.key || ''} onChange={(event) => {
+      const key = event.target.value;
+      setSelection(key);
+      action('lyrics-select', { id: row.id, key });
+    }}>
+      <option value="" disabled>Выбери источник текста</option>
+      {records.map((item) => <option key={item.key} value={item.key}>{[item.source, item.artistName, item.trackName,
+        item.albumName, item.duration ? clock(item.duration) : ''].filter(Boolean).join(' · ')}</option>)}
+    </select>;
+  const siteStatus = view?.siteSearch && 'Ищем страницу ' + view.siteSearch + '…';
+  const aiStatus = ai?.opening ? 'Загружаем текст по найденной ссылке…' : ai?.loading ?
+    (ai.model ? 'Сопоставляем через ' + ai.model : 'Ищем страницы на Genius и ReRuRa…') : ai?.error;
+  const lookupStatus = siteStatus || aiStatus || (view?.loading && hasText ? 'Ищем в остальных источниках…' : '');
   return <Modal title="Текст песни" onClose={() => onClose(reading())} wide modeless className="lyrics-dialog">
-    <div className="lyrics-heading"><Artwork row={row} /><div><strong>{trackName(row)}</strong><p>{row.artist || row.viewer}</p></div></div>
+    <div className="lyrics-heading"><Artwork row={row} /><div>
+      <strong title={trackName(row)}>{trackName(row)}</strong><p title={row.artist || row.viewer}>{row.artist || row.viewer}</p>
+    </div></div>
+    <div className="lyrics-actions" role="group" aria-label="Действия с текстом">
+      <Button icon={RotateCcw} aria-label="Уточнить поиск" aria-expanded={refine} title="Уточнить поиск"
+        onClick={() => { setRefine(!refine); setMore(false); }}><span>Уточнить</span></Button>
+      <Button icon={ai?.loading ? LoaderCircle : Sparkles} kind="secondary" disabled={ai?.loading || !!ai?.opening}
+        aria-label="ИИ-поиск" title="ИИ-поиск"
+        onClick={() => { setMore(false); if (searchReady) action('lyrics-ai', lookup); else setAiHint(true); }}>
+        <span>{ai?.loading ? 'ИИ ищет…' : 'ИИ-поиск'}</span>
+      </Button>
+      <IconButton icon={FileText} label={editing ? 'Показать результат' : 'Вставить свой текст'}
+        aria-pressed={editing} onClick={() => { setEditing(!editing); setMore(false); }} />
+      <IconButton icon={Ellipsis} label="Другие действия" aria-expanded={more}
+        aria-controls="lyrics-extra" onClick={() => { setMore(!more); setRefine(false); }} />
+      <div className="lyrics-size" role="group" aria-label="Размер текста">
+        <Button aria-label="Уменьшить текст" title="Уменьшить текст" disabled={fontSize <= 12} onClick={() => setFontSize(fontSize - 1)}>А−</Button>
+        <Button aria-label="Увеличить текст" title="Увеличить текст" disabled={fontSize >= 24} onClick={() => setFontSize(fontSize + 1)}>А+</Button>
+      </div>
+    </div>
     {refine && <form className="lyrics-search" onSubmit={(event) => { event.preventDefault(); action('lyrics-search', lookup); }}>
       <label className="control-field"><span>Исполнитель</span><input value={artist} onChange={(event) => setArtist(event.target.value)} /></label>
       <label className="control-field"><span>Название</span><input required value={title} onChange={(event) => setTitle(event.target.value)} /></label>
@@ -301,48 +342,24 @@ export function Lyrics({ row, data, action, gemini, lyricsIndex, onClose, onConf
         {view?.loading ? 'Поиск…' : 'Найти текст'}
       </Button>
     </form>}
-    <div className="control-row lyrics-actions">
-      <Button icon={RotateCcw} aria-expanded={refine} onClick={() => setRefine(!refine)}>Уточнить поиск</Button>
-      <Button icon={FileText} kind="secondary" onClick={() => setEditing(!editing)}>{editing ? 'Показать результат' : 'Вставить свой текст'}</Button>
-      <Button icon={view?.siteSearch === 'Genius' ? LoaderCircle : ExternalLink} kind="subtle"
-        disabled={view?.siteSearch === 'Genius'} onClick={() => action('lyrics-verify', {
-          ...lookup, url: result?.source === 'Genius' ? source : siteLink('Genius'),
-        })}>{view?.siteSearch === 'Genius' ? 'Ищем страницу Genius…' : 'Открыть в Genius'}</Button>
-      <Button icon={view?.siteSearch === 'ReRuRa' ? LoaderCircle : ExternalLink} kind="subtle"
-        disabled={view?.siteSearch === 'ReRuRa'} onClick={() => action('lyrics-verify', {
-          ...lookup, source: 'ReRuRa', url: result?.source === 'ReRuRa' ? source : siteLink('ReRuRa'),
-        })}>{view?.siteSearch === 'ReRuRa' ? 'Ищем страницу ReRuRa…' : 'Открыть в ReRuRa'}</Button>
-      <Button icon={ai?.loading ? LoaderCircle : Sparkles} kind="secondary" disabled={ai?.loading || !!ai?.opening}
-        onClick={() => searchReady ? action('lyrics-ai', lookup) : setAiHint(true)}>
-        {ai?.loading ? 'ИИ ищет…' : 'ИИ-поиск'}
-      </Button>
-      {row.source === 'SoundCloud' && <Button icon={FileText} kind="subtle"
-        onClick={() => action('description', { id: row.id })}>Описание SoundCloud</Button>}
-      <div className="lyrics-size">
-        <Button aria-label="Уменьшить текст" disabled={fontSize <= 12} onClick={() => setFontSize(fontSize - 1)}>А−</Button>
-        <Button aria-label="Увеличить текст" disabled={fontSize >= 24} onClick={() => setFontSize(fontSize + 1)}>А+</Button>
+    {more && <div className="lyrics-extra" id="lyrics-extra">
+      <div className="control-row">
+        {['Genius', 'ReRuRa'].map((site) => <Button key={site} icon={ExternalLink} kind="subtle"
+          disabled={view?.siteSearch === site} onClick={() => { setMore(false); action('lyrics-verify', {
+            ...lookup, source: site, url: result?.source === site ? source : siteLink(site),
+          }); }}>Открыть в {site}</Button>)}
+        {row.source === 'SoundCloud' && <Button icon={FileText} kind="subtle"
+          onClick={() => { setMore(false); action('description', { id: row.id }); }}>Описание SoundCloud</Button>}
       </div>
-    </div>
+      {hasText && aiChoices}
+      {ai?.notice && <p className="control-text">{ai.notice}</p>}
+    </div>}
     {aiHint && !searchReady && <div className="control-row">
       <p className="control-text">Подключи Gemini, Tavily или Serper в настройках.</p>
       <Button onClick={() => onConfigure(reading())}>Настроить поиск</Button>
     </div>}
-    {ai && <div className="control-stack">
-      {(ai.loading || ai.opening) && <p className="control-text" role="status">
-        {ai.opening ? 'Загружаем текст по найденной ссылке…' :
-          ai.model ? 'Сопоставляем через ' + ai.model : 'Ищем страницы на Genius и ReRuRa…'}
-      </p>}
-      {ai.notice && <p className="control-text" role="status">{ai.notice}</p>}
-      {ai.choices.length > 0 && <div className="lyrics-ai-links" aria-label="Найденные ссылки">
-        {ai.choices.map((item) => <div key={item.url} className="lyrics-ai-link">
-          <Button disabled={!!ai.opening} onClick={() => action('lyrics-ai-open', { id: row.id, url: item.url })}>
-            Загрузить с {item.source}
-          </Button>
-          <span title={item.url}>{item.url}</span>
-        </div>)}
-      </div>}
-      {ai.error && <p className="control-text" role="status">{ai.error}</p>}
-    </div>}
+    {lookupStatus && <p className="control-text lyrics-status" role="status" title={lookupStatus}>{lookupStatus}</p>}
+    {!hasText && aiChoices}
     {editing ? <form className="control-stack" onSubmit={(event) => {
       event.preventDefault();
       action('lyrics-save', { id: row.id, text: manual });
@@ -356,22 +373,14 @@ export function Lyrics({ row, data, action, gemini, lyricsIndex, onClose, onConf
           action('lyrics-save', { id: row.id, text: '' }); setManual(''); setEdited(false); setEditing(false);
         }}>Удалить свой текст</Button>}</div>
     </form> : <>
-      {(records.length > 1 || records.length === 1 && !result) &&
-        <select aria-label="Источник текста" value={result?.key || ''} onChange={(event) => {
-          const key = event.target.value;
-          setSelection(key);
-          action('lyrics-select', { id: row.id, key });
-        }}>
-          <option value="" disabled>Выбери источник текста</option>
-          {records.map((item) => <option key={item.key} value={item.key}>{[item.source, item.artistName, item.trackName,
-            item.albumName, item.duration ? clock(item.duration) : ''].filter(Boolean).join(' · ')}</option>)}
-        </select>}
-      {view?.loading && records.length > 0 && <p className="control-text" role="status">Ищем в остальных источниках…</p>}
-      {view?.error && result && <p role="status" className="control-text">{view.error}</p>}
-      {result ? <div className="lyrics-result"><div className="lyrics-source">{source
-        ? <a href={source} target="_blank" rel="noreferrer">{result.source} <ExternalLink size={13} /></a>
-        : <span>{result.source}</span>}{result.cachedCopy && <span>Сохранённая копия</span>}</div>
-        {result.descriptionFallback && <p className="control-text">Полное описание SoundCloud</p>}
+      {view?.error && result && <p role="status" className="control-text lyrics-status" title={view.error}>{view.error}</p>}
+      {result ? <div className="lyrics-result"><div className="lyrics-source">
+        {sourcePicker || (!source && <span>{result.source}</span>)}
+        {source && <a href={source} target="_blank" rel="noreferrer" title={'Открыть оригинал в ' + result.source}
+          aria-label={'Открыть оригинал в ' + result.source}>{!sourcePicker && result.source} <ExternalLink size={13} /></a>}
+        {result.cachedCopy && <span className="lyrics-saved" title="Сохранённая копия">Сохранено</span>}
+      </div>
+        {result.descriptionFallback && <p className="control-text lyrics-status">Полное описание SoundCloud</p>}
         {result.needsVerification ? <div className="control-row">
           <p className="control-text">Сайт просит подтвердить вход.</p>
           <Button onClick={() => action('lyrics-verify', { ...lookup, source: result.source, url: source })}>
@@ -379,8 +388,8 @@ export function Lyrics({ row, data, action, gemini, lyricsIndex, onClose, onConf
           </Button>
         </div> : <pre ref={lyricsText} style={{ fontSize }} tabIndex={0} aria-label="Прокручиваемый текст песни">{result.instrumental ?
           'Запись отмечена как инструментальная.' : result.plainLyrics}</pre>}</div>
-        : <Empty title={view?.loading || !view ? 'Ищем текст…' : records.length ? 'Найдены возможные совпадения' : 'Текст не найден'}
-          body={view?.error || (view?.loading ? '' : 'Уточни исполнителя и название или добавь текст вручную.')} icon={BookOpen} />}
+        : <>{sourcePicker}<Empty title={view?.loading || !view ? 'Ищем текст…' : records.length ? 'Найдены возможные совпадения' : 'Текст не найден'}
+          body={view?.error || (view?.loading ? '' : 'Уточни исполнителя и название или добавь текст вручную.')} icon={BookOpen} /></>}
     </>}
   </Modal>;
 }

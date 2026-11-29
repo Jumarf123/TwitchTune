@@ -46,8 +46,40 @@ class LyricsExpansionTests(unittest.TestCase):
         with patch('lyrics_index.get_index_key', return_value='test-key'), \
                 patch('lyrics_index.requests.post', side_effect=reply):
             links, issues = indexed_links('экстрасенсорика', SOUNDCLOUD_TITLE, source='Genius')
-        self.assertEqual(links, [ALMOST_DAWN])
+        self.assertEqual(links, [lyric_link(ALMOST_DAWN)])
         self.assertEqual(issues, [])
+
+    def test_indexes_follow_an_old_genius_permalink_when_the_track_was_renamed(self):
+        title = 'Pop music sekairotten and kwae13 2026'
+        old_url = 'https://genius.com/Sekairotten-pop-music-sekairotten-and-kwae13-2026-lyrics'
+        current_title = 'внутри меня так пусто (IMSE)'
+
+        def reply(url, *, json, **options):
+            if url.endswith('/extract'):
+                self.assertEqual(json['urls'], [old_url])
+                markdown = f'Cover art by sekairotten\n# {current_title}\n## {current_title} Lyrics\nТекст'
+                return Mock(status_code=200, json=Mock(return_value={'results': [
+                    {'url': old_url, 'raw_content': markdown},
+                ]}))
+            self.assertIn('"Pop music" sekairotten kwae13', json['query'])
+            return Mock(status_code=200, json=Mock(return_value={'results': [{
+                'title': 'Song Directory | Genius',
+                'url': 'https://genius.com/songs?last_id=100',
+                'content': f'Someone – Other Song Lyrics · sekairotten – {title} Lyrics · Another – Song Lyrics',
+            }]}))
+
+        with patch('lyrics_index.get_index_key', side_effect=lambda name: 'test-key' if name == 'tavily' else ''), \
+                patch('lyrics_index.requests.post', side_effect=reply):
+            choices, _ = search_lyrics_links('gemini-key', 'sekairotten', title, Mock(),
+                                            indexed=lambda: indexed_links('sekairotten', title))
+        self.assertEqual(choices, [{'source': 'Genius', 'url': old_url, 'pageTitle': current_title}])
+        new_url = 'https://genius.com/Sekairotten-co-lyrics'
+        window = SimpleNamespace(expected=('sekairotten', choices[0]['pageTitle']), target=old_url,
+                                 closed=False, reading=True, finish_read=Mock())
+        GeniusVerification.finish_genius(window, new_url, json.dumps({
+            'title': current_title + ' Lyrics', 'credits': 'sekairotten', 'text': 'Текст',
+        }))
+        window.finish_read.assert_called_once_with(new_url, 'Текст')
 
     def test_genius_import_accepts_direct_page_with_credits_in_soundcloud_title(self):
         window = SimpleNamespace(expected=('экстрасенсорика', SOUNDCLOUD_TITLE), reading=True,
@@ -65,7 +97,7 @@ class LyricsExpansionTests(unittest.TestCase):
     def test_index_matches_are_available_without_gemini_key(self):
         native = Mock()
         choices, notice = search_lyrics_links('', 'экстрасенсорика', SOUNDCLOUD_TITLE, native,
-                                             indexed=lambda: ([ALMOST_DAWN], []))
+                                             indexed=lambda: ([lyric_link(ALMOST_DAWN)], []))
         self.assertEqual(choices, [lyric_link(ALMOST_DAWN)])
         self.assertIn('Tavily', notice)
         native.assert_not_called()

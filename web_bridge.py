@@ -16,7 +16,7 @@ from core import save_config
 from audio_visualizer import BANDS
 from browser_session import SESSION_BROWSERS
 from recording_identity import mp3_recording_hash, recording_keys
-from lyrics import LyricsError, exact_match, plain_text, song_query
+from lyrics import LyricsError, exact_match, lyric_search_title, plain_text, song_query
 from lyrics_gemini import MODELS, get_gemini_key, lyric_link, save_gemini_key, search_lyrics_links
 from lyrics_index import PROVIDERS, get_index_key, indexed_links, save_index_key
 from lyrics_rerura import ROOT as RERURA_URL, ReruraVerificationRequired
@@ -886,8 +886,8 @@ class WebBridge(QObject):
             if active():
                 links, _ = result
                 self.lyrics = dict(self.lyrics, siteSearch='')
-                self.verify_lyrics(row, dict(data, source=source, url=links[0] if links else '',
-                                            exact=bool(links)))
+                match = links[0] if links else {'source': source, 'url': ''}
+                self.verify_lyrics(row, {**data, **match, 'exact': bool(links)})
                 self.publish()
 
         self.main.run_async(lambda: indexed_links(artist, title, source=source, cancelled=lambda: not active()),
@@ -923,10 +923,12 @@ class WebBridge(QObject):
         else:
             if self.genius_browser_profile is None:
                 self.genius_browser_profile = genius_profile(APP / 'runtime' / 'genius-browser', self)
-            query = (artist + ' ' + title).strip()
+            primary, featured = lyric_search_title(artist, title)
+            query = ' '.join(filter(None, (artist, primary, featured)))
             url = url or 'https://genius.com/search?' + urlencode({'q': query})
+            page_title = str(data.get('pageTitle') or title)[:300]
             window = GeniusVerification(url, receive, self.genius_browser_profile,
-                                       expected=(artist, title) if data.get('exact') is True else None)
+                                       expected=(artist, page_title) if data.get('exact') is True else None)
         self.verification = window
 
         def forget():

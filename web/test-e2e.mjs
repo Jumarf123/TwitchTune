@@ -139,6 +139,20 @@ test('production browser: import, playback, original review, beat, lyrics, histo
     await lyrics.getByRole('button', { name: 'Сохранить текст' }).click();
     await lyrics.getByText('Мой текст', { exact: false }).waitFor();
     const lyricsText = lyrics.getByLabel('Прокручиваемый текст песни');
+    const moreLyrics = lyrics.getByRole('button', { name: 'Другие действия' });
+    await moreLyrics.click();
+    await lyrics.getByRole('button', { name: 'Открыть в Genius' }).waitFor();
+    await moreLyrics.click();
+    await lyrics.getByRole('button', { name: 'Открыть в Genius' }).waitFor({ state: 'hidden' });
+    const lyricsSpace = () => lyricsText.evaluate((text) => {
+      const dialog = text.closest('dialog');
+      const tools = dialog.querySelector('.lyrics-actions');
+      return {
+        proportion: text.getBoundingClientRect().height / dialog.getBoundingClientRect().height,
+        toolbarHeight: tools.getBoundingClientRect().height,
+      };
+    });
+    assert((await lyricsSpace()).proportion >= 0.68);
     assert(await lyricsText.evaluate((node) => {
       if (node.scrollHeight <= node.clientHeight) return false;
       node.scrollTop = node.scrollHeight;
@@ -158,6 +172,8 @@ test('production browser: import, playback, original review, beat, lyrics, histo
       const rect = document.querySelector('.modal.modeless').getBoundingClientRect();
       return rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight;
     });
+    const compact = await lyricsSpace();
+    assert(compact.proportion >= 0.68 && compact.toolbarHeight <= 34, JSON.stringify(compact));
     await page.setViewportSize({ width: 1365, height: 653 });
     await lyrics.getByRole('button', { name: 'Увеличить текст' }).click();
     await lyricsText.evaluate((node) => { node.scrollTop = 100; });
