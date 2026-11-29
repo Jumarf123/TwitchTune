@@ -260,6 +260,7 @@ class Main(QMainWindow):
         self.incoming.connect(self.handle_event, Qt.QueuedConnection)
         self.player = QMediaPlayer(self)
         self.audio = QAudioOutput(self)
+        self.playback_gain = 1.
         self.player.setAudioOutput(self.audio)
         self.audio.setVolume(max(0, min(100, self.cfg.get('volume', 80))) / 100)
         self.player.mediaStatusChanged.connect(self.media_status)
@@ -1692,7 +1693,7 @@ class Main(QMainWindow):
         self.store.update_album_progress(album)
         self.refresh()
 
-    def play_album_at(self, album, index=0, *, playback_path=None, autoplay=True):
+    def play_album_at(self, album, index=0, *, playback_path=None, autoplay=True, output_gain=1.):
         parent=self.store.album_request(album)
         tracks=self.store.album_tracks(album)
         if not parent or not tracks or not 0<=index<len(tracks):return
@@ -1707,7 +1708,7 @@ class Main(QMainWindow):
         self.album_track_index=index
         row=tracks[index]
         self.store.update(parent['id'],status='Играет')
-        self.player.setSource(QUrl.fromLocalFile(str(playback_path or row['path'])))
+        self.set_playback_source(playback_path or row['path'], output_gain)
         self.now_title.setText(f"[{index+1}/{len(tracks)}] "+row['title'])
         self.now_title.setToolTip(parent['title']+' · '+row['title'])
         self.now_viewer.setText(parent['viewer']+' · '+parent['title'])
@@ -2500,7 +2501,7 @@ class Main(QMainWindow):
     def play_item(self, item):
         self.play_row(self.store.get(item.data(Qt.UserRole)['id']))
 
-    def play_row(self, row, *, playback_path=None, autoplay=True):
+    def play_row(self, row, *, playback_path=None, autoplay=True, output_gain=1.):
         if row and row['source']=='Альбом':
             if row['id']==self.current:
                 self.player.play()
@@ -2521,7 +2522,7 @@ class Main(QMainWindow):
         self.player.stop()
         self.current = row['id']
         self.store.update(row['id'], status='Играет')
-        self.player.setSource(QUrl.fromLocalFile(str(playback_path or row['path'])))
+        self.set_playback_source(playback_path or row['path'], output_gain)
         self.now_title.setText(row['title'])
         self.now_title.setToolTip(row['title'])
         self.now_viewer.setText('от ' + row['viewer'])
@@ -2634,8 +2635,13 @@ class Main(QMainWindow):
         self.seek.setRange(0, duration)
         self.duration.setText(clock(duration))
 
+    def set_playback_source(self, path, gain):
+        self.playback_gain = gain
+        self.audio.setVolume(self.volume.value() / 100 * gain)
+        self.player.setSource(QUrl.fromLocalFile(str(path)))
+
     def set_volume(self, value):
-        self.audio.setVolume(value / 100)
+        self.audio.setVolume(value / 100 * self.playback_gain)
         self.volume_label.setText(f'{value}%')
         self.cfg['volume'] = value
         save_config(APP, self.cfg)

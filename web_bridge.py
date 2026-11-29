@@ -102,7 +102,8 @@ class WebMain(Main):
             super().play_row(row)
             return
         play = super().play_row
-        self.playback.open(row, lambda path, autoplay: play(row, playback_path=path, autoplay=autoplay), restore)
+        self.playback.open(row, lambda audio, autoplay: play(
+            row, playback_path=audio.path, autoplay=autoplay, output_gain=audio.output_gain), restore)
 
     def play_album_at(self, album, index=0, *, restore=None):
         tracks = self.store.album_tracks(album)
@@ -110,8 +111,8 @@ class WebMain(Main):
             super().play_album_at(album, index)
             return
         play = super().play_album_at
-        self.playback.open(tracks[index], lambda path, autoplay: play(album, index, playback_path=path, autoplay=autoplay),
-                           restore)
+        self.playback.open(tracks[index], lambda audio, autoplay: play(
+            album, index, playback_path=audio.path, autoplay=autoplay, output_gain=audio.output_gain), restore)
 
     def toggle(self):
         if self.playback.preparing:
@@ -257,7 +258,7 @@ class WebBridge(QObject):
                 'preparationError': main.playback.error,
                 'position': main.player.position(), 'duration': main.player.duration(),
                 'transportRevision': self.transport_revision,
-                'volume': round(main.audio.volume() * 100), 'message': main.now_viewer.text() if not current else '',
+                'volume': main.volume.value(), 'message': main.now_viewer.text() if not current else '',
                 'levels': [round(level, 3) for level in main.audio_waves.levels],
                 'waveform': waveform,
                 'lyricsLabel': main.lyrics_button.text(), 'lyricsStatus': main.lyrics_button.toolTip(),

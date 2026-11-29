@@ -5,7 +5,7 @@ import threading
 from PySide6.QtCore import QTimer, QUrl
 from PySide6.QtMultimedia import QMediaPlayer
 
-from audio_normalization import AudioNormalizer, source_stamp
+from audio_normalization import AudioNormalizer, PlaybackAudio, source_stamp
 from web_recovery import RecoveryJournal, review_draft
 
 
@@ -179,7 +179,7 @@ class WebPlayback:
             return
         source = Path(stamp[0])
         if not self.enabled('normalization'):
-            self.load(source, start, restore)
+            self.load(PlaybackAudio(source), start, restore)
             return
         target = self.normalizer.cached(stamp)
         if target:
@@ -197,7 +197,7 @@ class WebPlayback:
         cancel = self.worker = threading.Event()
         keep = Path(self.main.player.source().toLocalFile())
 
-        def done(path=None, error=''):
+        def done(audio=None, error=''):
             self.worker = None
             if self.preparing is request:
                 self.preparing = None
@@ -206,7 +206,7 @@ class WebPlayback:
                 if not error and row and row['path']:
                     try:
                         if source_stamp(row['path']) == stamp:
-                            self.load(path, start, restore)
+                            self.load(audio, start, restore)
                     except OSError:
                         self.error = 'Аудиофайл больше недоступен.'
                 elif error:
@@ -217,10 +217,10 @@ class WebPlayback:
         self.main.run_async(lambda: self.normalizer.prepare(request[1], cancel.is_set, keep),
                             done, lambda error: done(error=error))
 
-    def load(self, path, start, restore):
+    def load(self, audio, start, restore):
         if restore is not None:
-            self.seek = (QUrl.fromLocalFile(str(path)), restore)
-        start(path, restore is None)
+            self.seek = (QUrl.fromLocalFile(str(audio.path)), restore)
+        start(audio, restore is None)
         if self.seek and self.main.player.source() != self.seek[0]:
             self.seek = None
         self.apply_seek()

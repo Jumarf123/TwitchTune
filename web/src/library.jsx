@@ -280,7 +280,7 @@ export function Settings({ state, action, control, musicService, setMusicService
           onChange={(event) => change({ normalization: event.target.checked })} />
         <span>Выравнивание громкости и лимитер</span>
       </label>
-      <p className="control-text">При открытии записи приложение подготовит её к воспроизведению с целевой громкостью −16 LUFS.</p>
+      <p className="control-text">Плеер измеряет громкость при первом открытии записи. Тихие записи сохраняют исходный уровень или усиливаются, если пики позволяют.</p>
       <label className="check-row">
         <input type="checkbox" checked={preferences.recovery}
           onChange={(event) => change({ recovery: event.target.checked })} />
