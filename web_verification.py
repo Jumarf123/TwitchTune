@@ -28,7 +28,8 @@ JSON.stringify((() => {
     const meta = document.querySelector('meta[property="og:title"]')?.content || document.title;
     const artists = [...document.querySelectorAll('a[href^="/artists/"]')]
         .slice(0, 20).map(link => link.innerText);
-    return {title: heading + ' ' + meta, credits: [meta, ...artists].join(' '),
+    const credit = meta.match(/^(.+?)\s+[–—]\s+/)?.[1] || '';
+    return {title: heading + ' ' + meta, credits: [credit, ...artists].join(' '),
             text: nodes.map(node => node.innerText.trim()).filter(Boolean).join('\n\n').slice(0, 100000)};
 })())
 """

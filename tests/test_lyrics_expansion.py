@@ -46,7 +46,7 @@ class LyricsExpansionTests(unittest.TestCase):
         with patch('lyrics_index.get_index_key', return_value='test-key'), \
                 patch('lyrics_index.requests.post', side_effect=reply):
             links, issues = indexed_links('экстрасенсорика', SOUNDCLOUD_TITLE, source='Genius')
-        self.assertEqual(links, [lyric_link(ALMOST_DAWN)])
+        self.assertEqual(links, [dict(lyric_link(ALMOST_DAWN), indexedArtist=True)])
         self.assertEqual(issues, [])
 
     def test_indexes_follow_an_old_genius_permalink_when_the_track_was_renamed(self):
@@ -57,7 +57,7 @@ class LyricsExpansionTests(unittest.TestCase):
         def reply(url, *, json, **options):
             if url.endswith('/extract'):
                 self.assertEqual(json['urls'], [old_url])
-                markdown = f'Cover art by sekairotten\n# {current_title}\n## {current_title} Lyrics\nТекст'
+                markdown = f'Text extracted.\n## {current_title} Lyrics\nТекст'
                 return Mock(status_code=200, json=Mock(return_value={'results': [
                     {'url': old_url, 'raw_content': markdown},
                 ]}))
@@ -71,7 +71,7 @@ class LyricsExpansionTests(unittest.TestCase):
         with patch('lyrics_index.get_index_key', side_effect=lambda name: 'test-key' if name == 'tavily' else ''), \
                 patch('lyrics_index.requests.post', side_effect=reply):
             choices, _ = search_lyrics_links('gemini-key', 'sekairotten', title, Mock(),
-                                            indexed=lambda: indexed_links('sekairotten', title))
+                                            indexed=lambda: indexed_links('sekairotten', title), confirm=Mock())
         self.assertEqual(choices, [{'source': 'Genius', 'url': old_url, 'pageTitle': current_title}])
         new_url = 'https://genius.com/Sekairotten-co-lyrics'
         window = SimpleNamespace(expected=('sekairotten', choices[0]['pageTitle']), target=old_url,
@@ -80,6 +80,41 @@ class LyricsExpansionTests(unittest.TestCase):
             'title': current_title + ' Lyrics', 'credits': 'sekairotten', 'text': 'Текст',
         }))
         window.finish_read.assert_called_once_with(new_url, 'Текст')
+
+    def test_grounded_gemini_links_are_filtered_by_independent_confirmation(self):
+        correct = lyric_link(GENIUS)
+        wrong = lyric_link('https://genius.com/Another-artist-test-song-lyrics')
+        with patch('lyrics_gemini.find_lyrics_links', return_value=[wrong, correct]):
+            confirm = Mock(return_value=[correct])
+            choices, _ = search_lyrics_links('gemini-key', 'Test Artist', 'Test Song', Mock(), confirm=confirm)
+            self.assertEqual(choices, [correct])
+            confirm.assert_called_once_with([wrong, correct])
+            choices, notice = search_lyrics_links('gemini-key', 'Test Artist', 'Test Song', lambda: [],
+                                                 confirm=lambda _: [])
+        self.assertEqual(choices, [])
+        self.assertIn('не нашёл ссылок', notice)
+
+    def test_same_title_by_another_artist_does_not_confirm_a_gemini_link(self):
+        resolver = LyricsResolver(Mock())
+        self.addCleanup(resolver.pool.shutdown)
+        resolver.genius = Mock(page=Mock(return_value=None))
+        choice = lyric_link('https://genius.com/Another-artist-test-song-lyrics')
+        markdown = 'Cover art by Another Artist\n# Test Song\n## Test Song Lyrics\nСтрока'
+        response = Mock(status_code=200, json=Mock(return_value={'results': [
+            {'url': choice['url'], 'raw_content': markdown},
+        ]}))
+        with patch('lyrics_resolver.get_index_key', return_value='test-key'), \
+                patch('lyrics_index.requests.post', return_value=response):
+            self.assertEqual(resolver.confirm_page_links([choice], 'Test Artist', 'Test Song'), [])
+        self.assertTrue(resolver.genius.page.call_args.kwargs['verify_artist'])
+        excerpt = {'url': GENIUS, 'raw_content': 'Title: Genius Lyrics\r\n## Test Song Lyrics\r\nСтрока'}
+        response.json.return_value = {'results': [excerpt]}
+        choice = lyric_link(GENIUS)
+        with patch('lyrics_resolver.get_index_key', return_value='test-key'), \
+                patch('lyrics_index.requests.post', return_value=response):
+            self.assertEqual(resolver.confirm_page_links([choice], 'Test Artist', 'Test Song'), [])
+            self.assertEqual(resolver.confirm_page_links([dict(choice, indexedArtist=True)], 'Test Artist', 'Test Song'),
+                             [dict(choice, pageTitle='Test Song')])
 
     def test_genius_import_accepts_direct_page_with_credits_in_soundcloud_title(self):
         window = SimpleNamespace(expected=('экстрасенсорика', SOUNDCLOUD_TITLE), reading=True,
@@ -97,7 +132,8 @@ class LyricsExpansionTests(unittest.TestCase):
     def test_index_matches_are_available_without_gemini_key(self):
         native = Mock()
         choices, notice = search_lyrics_links('', 'экстрасенсорика', SOUNDCLOUD_TITLE, native,
-                                             indexed=lambda: ([lyric_link(ALMOST_DAWN)], []))
+                                             indexed=lambda: ([lyric_link(ALMOST_DAWN)], []),
+                                             confirm=lambda choices: choices)
         self.assertEqual(choices, [lyric_link(ALMOST_DAWN)])
         self.assertIn('Tavily', notice)
         native.assert_not_called()
@@ -129,7 +165,8 @@ class LyricsExpansionTests(unittest.TestCase):
         ]})))
         with patch('lyrics_gemini.requests.post', side_effect=replies) as post:
             choices, notice = search_lyrics_links('x'*32, 'Test Artist', 'Test Song',
-                                                lambda: [GENIUS, RERURA, 'https://example.com'])
+                                                lambda: [GENIUS, RERURA, 'https://example.com'],
+                                                confirm=lambda choices: choices)
         self.assertEqual([choice['url'] for choice in choices], [GENIUS, RERURA])
         self.assertIn('Google Search через Gemini вернул 429', notice)
         self.assertIn('Gemini проверил совпадения', notice)
@@ -137,12 +174,13 @@ class LyricsExpansionTests(unittest.TestCase):
         self.assertNotIn('tools', payload)
         self.assertEqual(json.loads(payload['contents'][0]['parts'][0]['text'])['urls'], [GENIUS, RERURA])
 
-    def test_total_gemini_quota_keeps_provider_links_visible(self):
+    def test_total_gemini_quota_keeps_confirmed_provider_link_visible(self):
         with patch('lyrics_gemini.requests.post', return_value=Mock(status_code=429)) as post:
-            choices, notice = search_lyrics_links('x'*32, 'Test Artist', 'Test Song', lambda: [GENIUS])
+            choices, notice = search_lyrics_links('x'*32, 'Test Artist', 'Test Song', lambda: [GENIUS],
+                                                 confirm=lambda choices: choices)
         self.assertEqual(choices, [lyric_link(GENIUS)])
-        self.assertIn('самостоятельно', notice)
-        self.assertEqual(post.call_count, 2 * len(MODELS))
+        self.assertIn('TwitchTune подтвердил ссылки', notice)
+        self.assertEqual(post.call_count, len(MODELS))
 
     def test_page_links_reuse_exact_results_when_other_provider_is_blocked(self):
         resolver = LyricsResolver(Mock())
@@ -188,7 +226,8 @@ class LyricsExpansionTests(unittest.TestCase):
             bridge.remember_lyrics = MethodType(WebBridge.remember_lyrics, bridge)
             WebBridge.open_lyrics(bridge, row)
             bridge.lyrics['ai'] = {'id': 3, 'artist': 'Artist', 'title': 'Refined Song', 'loading': False,
-                                   'opening': GENIUS, 'choices': [lyric_link(GENIUS), lyric_link(RERURA)]}
+                                   'opening': GENIUS, 'choices': [lyric_link(GENIUS), lyric_link(RERURA)],
+                                   'verified': True}
             WebBridge.use_lyrics(bridge, row, {'artistName': 'Artist', 'trackName': 'Refined Song',
                                  'source': 'Genius', 'sourceUrl': GENIUS, 'plainLyrics': 'Текст из Genius'},
                                  'Artist', 'Refined Song')
@@ -215,6 +254,11 @@ class LyricsExpansionTests(unittest.TestCase):
                 WebBridge.lyrics_action(bridge, 'lyrics-select', ident, {'key': manual})
                 WebBridge.open_lyrics(bridge, store.get(ident))
                 self.assertEqual(bridge.lyrics['preferred'], manual)
+                old_reader = store.read_lyrics_reader(ident)
+                old_reader['ai'].pop('verified')
+                store.save_lyrics_reader(ident, old_reader)
+                WebBridge.open_lyrics(bridge, store.get(ident))
+                self.assertEqual(bridge.lyrics['ai']['choices'], [lyric_link(GENIUS)])
                 store.delete(ident)
                 self.assertEqual(store.read_lyrics_reader(ident), {})
             finally:

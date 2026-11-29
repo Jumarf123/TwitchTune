@@ -181,42 +181,60 @@ def find_lyrics_links(key, artist, title, *, cancelled=lambda: False, using=lamb
     raise failure or ModelUnavailable('Gemini временно недоступен.')
 
 
-def search_lyrics_links(key, artist, title, source_links, *, indexed=None, cancelled=lambda: False, using=lambda _: None):
+def search_lyrics_links(key, artist, title, source_links, *, confirm, indexed=None,
+                        cancelled=lambda: False, using=lambda _: None):
     if not title.strip():
         raise LyricsError('Укажи название песни для поиска.')
+
+    def checked(choices):
+        if not choices or cancelled():
+            return []
+        verified = {choice['url']: choice for choice in choices if choice.get('pageTitle')}
+        pending = [choice for choice in choices if choice['url'] not in verified]
+        if pending:
+            verified.update((choice['url'], choice) for choice in confirm(pending))
+        return [] if cancelled() else [verified[choice['url']] for choice in choices if choice['url'] in verified]
+
+    def choose(choices, notice, *, rank=True):
+        if len(choices) < 2 or not rank or all(choice.get('pageTitle') for choice in choices):
+            unique = {}
+            for choice in choices:
+                unique.setdefault(choice['source'], choice)
+            return list(unique.values()), notice
+        entries = {choice['url']: choice for choice in choices}
+        selected, notice = rank_lyrics_links(key, artist, title, list(entries), notice, cancelled, using)
+        return [entries[choice['url']] for choice in selected], notice
+
     problems = []
     if indexed and not cancelled():
         using('')
-        links, problems = indexed()
-        if links and not cancelled():
-            verified = {choice['url']: choice for choice in links if choice.get('pageTitle')}
-            notice = 'Страницы найдены через Tavily или Serper.'
-            if len(verified) == len(links):
-                return links, notice
-            choices, notice = rank_lyrics_links(key, artist, title, [choice['url'] for choice in links], notice,
-                                               cancelled, using, ranked_fallback=True)
-            if verified and not cancelled() and all(choice['source'] != 'Genius' for choice in choices):
-                choices.append({'source': 'Genius', 'url': next(iter(verified))})
-            return [verified.get(choice['url'], choice) for choice in choices], notice
-    if not key:
-        notice = ' '.join(problems)
-        return rank_lyrics_links('', artist, title, source_links(), notice, cancelled, using)
-    try:
-        links = find_lyrics_links(key, artist, title, cancelled=cancelled, using=using)
-        if links:
-            return links, ''
-        notice = ''
-    except LyricsError as error:
-        notice = str(error)
+        candidates, problems = indexed()
+        if verified := checked(candidates):
+            return choose(verified, 'Страницы найдены через Tavily или Serper.')
+        if candidates:
+            problems.append('Страницы из результатов поиска не удалось подтвердить.')
+    if key:
+        try:
+            links = find_lyrics_links(key, artist, title, cancelled=cancelled, using=using)
+            if links:
+                using('')
+                if verified := checked(links):
+                    return choose(verified, '', rank=False)
+                problems.append('Gemini не нашёл ссылок, которые удалось подтвердить.')
+        except LyricsError as error:
+            problems.append(str(error))
 
     if cancelled():
         return [], ''
     using('')
-    return rank_lyrics_links(key, artist, title, source_links(), ' '.join(filter(None, [*problems, notice])),
-                             cancelled, using)
+    choices = [choice for url in source_links() if (choice := lyric_link(url))]
+    verified = checked(choices)
+    if verified:
+        problems.append('TwitchTune подтвердил ссылки через источники.')
+    return choose(verified, ' '.join(problems))
 
 
-def rank_lyrics_links(key, artist, title, links, notice, cancelled, using, *, ranked_fallback=False):
+def rank_lyrics_links(key, artist, title, links, notice, cancelled, using):
     candidates = {}
     for url in links:
         if candidate := lyric_link(url):
@@ -238,8 +256,6 @@ def rank_lyrics_links(key, artist, title, links, notice, cancelled, using, *, ra
         selected = lyric_links(data, cancelled, allowed_urls=candidates)
         if selected:
             return selected, (notice + ' Gemini проверил совпадения.').strip()
-        if not ranked_fallback:
-            return [], (notice + ' Gemini не подтвердил совпадение найденных страниц.').strip()
         break
 
     if cancelled():
@@ -247,5 +263,4 @@ def rank_lyrics_links(key, artist, title, links, notice, cancelled, using, *, ra
     choices = {}
     for choice in candidates.values():
         choices.setdefault(choice['source'], choice)
-    suffix = '' if ranked_fallback else ' TwitchTune нашёл эти страницы самостоятельно.'
-    return list(choices.values()), (notice + suffix).strip()
+    return list(choices.values()), notice

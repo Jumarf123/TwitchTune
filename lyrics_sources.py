@@ -26,11 +26,18 @@ class GeniusHTML(HTMLParser):
     VOID={'br','img','input','hr','meta','link','source','wbr','area','base','embed','param','track','col'}
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.stack=[];self.parts=[];self.title=[]
+        self.stack=[];self.parts=[];self.title=[];self.credits=[]
     def handle_starttag(self,tag,attrs):
         attrs=dict(attrs)
         if tag == 'meta' and attrs.get('property') == 'og:title':
-            self.title.append(attrs.get('content') or '')
+            label = attrs.get('content') or ''
+            self.title.append(label)
+            self.credits.append(genius_heading_artist(label))
+        if not self.parts and tag == 'a':
+            artist_link = re.fullmatch(r'(?:https://(?:www\.)?genius\.com)?/artists/([^/?#]+)',
+                                       attrs.get('href') or '')
+            if artist_link:
+                self.credits.append(unquote(artist_link[1]))
         active=self.stack[-1][1] if self.stack else False
         skip=self.stack[-1][2] if self.stack else False
         active=active or attrs.get('data-lyrics-container')=='true' or 'lyrics' in attrs.get('class','').split()
@@ -82,6 +89,11 @@ def genius_title_variants(title):
             variants.append(normalized(base))
             variants.append(normalized(alias))
     return variants
+
+
+def genius_heading_artist(heading):
+    parts = re.split(r'\s+[–—]\s+', heading, maxsplit=1)
+    return parts[0] if len(parts) == 2 else ''
 
 
 def genius_result_matches(label, credits, artist, title, *, direct=False):
@@ -204,14 +216,15 @@ class GeniusProvider:
                                     duration=0,plainLyrics=text,source='Genius',sourceUrl=url))
         return results
 
-    def page(self, url, artist, title, *, cancelled=lambda: False):
+    def page(self, url, artist, title, *, cancelled=lambda: False, verify_artist=False):
         if not (url := genius_url(url)) or cancelled():
             return None
         parser = GeniusHTML()
         parser.feed(self.fetch(url, cancelled=cancelled))
         text = parser.text()
         label = ' '.join(parser.title) or unquote(urlparse(url).path)
-        if text and genius_result_matches(label, label, artist, title, direct=True) and not cancelled():
+        credits = ' '.join(parser.credits)
+        if text and genius_result_matches(label, credits, artist, title, direct=not verify_artist) and not cancelled():
             return dict(id='genius:'+url, artistName=artist, trackName=title, duration=0,
                         plainLyrics=text, source='Genius', sourceUrl=url)
         return None

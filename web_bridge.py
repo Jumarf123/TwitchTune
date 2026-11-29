@@ -694,6 +694,10 @@ class WebBridge(QObject):
         preferred = saved.get('preferred', '')
         generation = self.next_lyrics_revision()
         ai = saved.get('ai')
+        if ai and not ai.get('verified'):
+            used = {record['sourceUrl'] for record in cached if record.get('plainLyrics')}
+            links = [choice for choice in ai.get('choices', []) if choice['url'] in used]
+            ai = dict(ai, choices=links) if links else None
         self.lyrics = {'id': row['id'], 'artist': artist, 'title': title or row['title'],
                        'manual': row.get('manual_lyrics') or '',
                        'records': records, 'error': '', 'loading': False, 'generation': generation,
@@ -709,7 +713,7 @@ class WebBridge(QObject):
         state['records'] = [record for record in view['records'] if record['source'] not in ('Вручную', 'От зрителя')]
         ai = view.get('ai')
         if ai and ai.get('choices'):
-            state['ai'] = {field: ai[field] for field in ('artist', 'title', 'choices', 'notice') if field in ai}
+            state['ai'] = {field: ai[field] for field in ('artist', 'title', 'choices', 'notice', 'verified') if field in ai}
         try:
             self.main.store.save_lyrics_reader(view['id'], state)
         except (OSError, sqlite3.Error):
@@ -797,7 +801,7 @@ class WebBridge(QObject):
             if not active():
                 return
             selected, notice = result or ([], '')
-            self.lyrics = dict(self.lyrics, ai=dict(self.lyrics['ai'], loading=False, choices=selected,
+            self.lyrics = dict(self.lyrics, ai=dict(self.lyrics['ai'], loading=False, choices=selected, verified=True,
                 notice=notice, error=error or ('' if selected else 'Прямые ссылки на эту песню не найдены.')))
             self.remember_lyrics()
             if len(selected) == 1:
@@ -815,7 +819,9 @@ class WebBridge(QObject):
 
             return search_lyrics_links(key, artist, title, source_links, cancelled=cancelled, using=using,
                                        indexed=(lambda: indexed_links(artist, title, cancelled=cancelled))
-                                       if use_index else None)
+                                       if use_index else None,
+                                       confirm=lambda choices: self.main.lyrics_resolver.confirm_page_links(
+                                           choices, artist, title, cancelled=cancelled))
 
         self.main.run_async(lookup, done, lambda error: done(error=str(error)))
 
@@ -884,14 +890,20 @@ class WebBridge(QObject):
 
         def done(result):
             if active():
-                links, _ = result
                 self.lyrics = dict(self.lyrics, siteSearch='')
-                match = links[0] if links else {'source': source, 'url': ''}
-                self.verify_lyrics(row, {**data, **match, 'exact': bool(links)})
+                match = result or {'source': source, 'url': ''}
+                self.verify_lyrics(row, {**data, **match, 'exact': bool(result)})
                 self.publish()
 
-        self.main.run_async(lambda: indexed_links(artist, title, source=source, cancelled=lambda: not active()),
-                            done, lambda _: done(([], [])))
+        def lookup():
+            cancelled = lambda: not active()
+            links, _ = indexed_links(artist, title, source=source, cancelled=cancelled)
+            if confirmed := next((choice for choice in links if choice.get('pageTitle')), None):
+                return confirmed
+            links = self.main.lyrics_resolver.confirm_page_links(links, artist, title, cancelled=cancelled)
+            return links[0] if links else None
+
+        self.main.run_async(lookup, done, lambda _: done(None))
 
     def verify_lyrics(self, row, data):
         from web_verification import GeniusVerification, ReruraVerification, genius_profile, rerura_profile

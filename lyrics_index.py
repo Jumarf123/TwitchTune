@@ -9,7 +9,7 @@ import requests
 
 from lyrics import LYRICS_VERSIONS, LyricsError, lyric_search_title, normalized
 from lyrics_rerura import rerura_matches, rerura_url
-from lyrics_sources import genius_result_matches, genius_url
+from lyrics_sources import genius_heading_artist, genius_result_matches, genius_url
 
 
 SERVICE = 'TwitchTune.LyricsSearch'
@@ -68,8 +68,8 @@ def directory_permalink(url, heading, snippet, artist, title):
     return ''
 
 
-def confirm_directory_links(key, candidates, artist, title, cancelled):
-    """Read the public destination of old Genius permalinks and verify their current metadata."""
+def confirm_genius_links(key, candidates, artist, title, cancelled, *, from_directory=False, indexed_artists=()):
+    """Check the title and credits at the public destination of each Genius link."""
     if not key or cancelled():
         return []
     try:
@@ -92,16 +92,25 @@ def confirm_directory_links(key, candidates, artist, title, cancelled):
         if not isinstance(header, str):
             continue
         header = header[:8000]
-        page_title = re.search(r'^# ([^\r\n]{1,280})\s*$', header, re.M)
-        lyric_title = re.search(r'^## ([^\r\n]{1,280}) Lyrics\s*$', header, re.M | re.I)
-        if not page_title or not lyric_title or normalized(page_title[1]) != normalized(lyric_title[1]):
+        lyric_title = re.search(r'^## ([^\r\n]{1,280}) Lyrics[ \t]*\r?$', header, re.M | re.I)
+        if not lyric_title or not header[lyric_title.end():].strip():
             continue
-        credits = header[:lyric_title.start()]
-        if not set(normalized(artist).split()) <= set(normalized(credits).split()):
+        page_title = lyric_title[1].strip()
+        metadata = header[max(0, lyric_title.start() - 2200):lyric_title.start()]
+        people = re.findall(r'\[([^\]\n]{1,140})\]\(https://(?:www\.)?genius\.com/artists/[^)\s]+\)', metadata)
+        people.extend(re.findall(r'Cover art (?:for [^\r\n\]]+? )?by ([^\r\n\]\[()]{1,140})', metadata, re.I))
+        credits = ' '.join(people)
+        # Some extracts include only the lyric section. Independently indexed
+        # artist credits can corroborate it. Model output alone cannot.
+        if from_directory:
+            if credits and not set(normalized(artist).split()) <= set(normalized(credits).split()):
+                continue
+            if (set(normalized(page_title).split()) & LYRICS_VERSIONS) != version:
+                continue
+        elif not genius_result_matches(page_title, credits, artist, title,
+                                       direct=not credits and item['url'] in indexed_artists):
             continue
-        if (set(normalized(page_title[1]).split()) & LYRICS_VERSIONS) != version:
-            continue
-        links.append({'source': 'Genius', 'url': item['url'], 'pageTitle': page_title[1].strip()})
+        links.append({'source': 'Genius', 'url': item['url'], 'pageTitle': page_title})
     return links
 
 
@@ -161,10 +170,14 @@ def indexed_links(artist, title, *, source=None, cancelled=lambda: False):
                     provisional.append(candidate)
                 continue
             slug = unquote(urlsplit(url).path)
-            credits = f'{heading} {slug} {snippet}'
-            if genius and genius_result_matches(heading + ' ' + slug, credits, artist, title):
-                links.append({'source': 'Genius', 'url': url})
-            elif rerura and rerura_matches(heading + ' ' + slug, artist, primary):
+            label = f'{heading} {slug}'
+            credits = genius_heading_artist(heading)
+            artist_slug = normalized(artist).replace(' ', '-')
+            if artist_slug and slug.casefold().startswith('/' + artist_slug + '-'):
+                credits = f'{credits} {artist}'
+            if genius and genius_result_matches(label, credits, artist, title):
+                links.append({'source': 'Genius', 'url': url, 'indexedArtist': bool(credits.strip())})
+            elif rerura and rerura_matches(label, artist, primary):
                 links.append({'source': 'ReRuRa', 'url': url})
         return links, provisional, ''
 
@@ -183,7 +196,8 @@ def indexed_links(artist, title, *, source=None, cancelled=lambda: False):
     if not any(match['source'] == 'Genius' for match in links.values()):
         candidates = list(dict.fromkeys(url for _, provisional, _ in output for url in provisional))[:2]
         if candidates:
-            confirmed = confirm_directory_links(dict(configured).get('tavily'), candidates, artist, title, cancelled)
+            confirmed = confirm_genius_links(dict(configured).get('tavily'), candidates, artist, title, cancelled,
+                                            from_directory=True)
             links.update((choice['url'], choice) for choice in confirmed)
             if not confirmed and not cancelled():
                 issues.append('Песня есть в каталоге Genius, но прямую страницу пока не удалось подтвердить.')
