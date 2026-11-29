@@ -1,0 +1,277 @@
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { CircleAlert, CircleCheck, Disc3, History, ListMusic, Radio, Settings, Terminal, Trophy, Users, X } from 'lucide-react';
+import { Albums, HistoryPage, Profiles, Queue, Settings as SettingsPage } from './library';
+import { Ranking } from './ranking.jsx';
+import { ResultCard } from './result-card';
+import { Lyrics, Player, Review } from './studio';
+import { Button, Controls, Empty, IconButton, Logo, Modal } from './ui';
+import { PixelBackdrop } from './backdrop';
+import { useLiveSpectrum } from './spectrum';
+import { defaultTheme, themes, themeVariables } from './themes';
+import './styles.css';
+
+const pages = [
+  { id: 'queue', label: 'Очередь', icon: ListMusic },
+  { id: 'history', label: 'История', icon: History },
+  { id: 'ranking', label: 'Рейтинг', icon: Trophy },
+  { id: 'profiles', label: 'Зрители', icon: Users },
+  { id: 'albums', label: 'Альбомы', icon: Disc3 },
+  { id: 'settings', label: 'Настройки', icon: Settings },
+];
+
+async function request(path, options) {
+  const response = await fetch(path, options);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'TwitchTune не ответил.');
+  return data;
+}
+
+function json(body) {
+  return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+}
+
+function App() {
+  const [state, setState] = useState(null);
+  const [connectionError, setConnectionError] = useState('');
+  const [localNotice, setLocalNotice] = useState(null);
+  const [dismissed, setDismissed] = useState(null);
+  const [page, setPage] = useState('queue');
+  const [settingsService, setSettingsService] = useState('vk');
+  const [showReview, setShowReview] = useState(true);
+  const [lyricsRow, setLyricsRow] = useState(null);
+  const [resultRow, setResultRow] = useState(null);
+  const [logOpen, setLogOpen] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const pending = useRef(Promise.resolve());
+  const selectionIntent = useRef(null);
+  const theme = state?.preferences.theme || defaultTheme;
+  const accent = themes[theme].accent;
+  const spectrum = useLiveSpectrum(Boolean(state));
+
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    for (const [name, value] of Object.entries(themeVariables(theme))) root.style.setProperty(name, value);
+  }, [theme]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer;
+    let alive = true;
+    let tag = '';
+    async function poll() {
+      try {
+        const response = await fetch('/api/state', {
+          signal: controller.signal, cache: 'no-store', headers: tag ? { 'If-None-Match': tag } : {},
+        });
+        if (response.status === 304) {
+          if (alive) setConnectionError('');
+          return;
+        }
+        const model = await response.json();
+        if (!response.ok) throw new Error(model.error || 'TwitchTune не ответил.');
+        tag = response.headers.get('etag') || '';
+        if (alive) {
+          const intent = selectionIntent.current;
+          if (intent) {
+            const selected = model.queue?.find((row) => row.id === intent.id) ||
+              model.history?.find((row) => row.id === intent.id);
+            if (!selected || model.selected?.id === intent.id || Date.now() > intent.until) selectionIntent.current = null;
+            else model.selected = selected;
+          }
+          if (model.criteria) setState(model);
+          setConnectionError('');
+        }
+      } catch (error) {
+        if (alive) setConnectionError(error.message);
+      } finally {
+        if (alive) timer = window.setTimeout(poll, 420);
+      }
+    }
+    async function connect() {
+      const fragment = new URLSearchParams(location.hash.slice(1));
+      const token = fragment.get('session');
+      try {
+        if (token) {
+          await request('/api/session', { ...json({ token }), signal: controller.signal });
+          history.replaceState(null, '', location.pathname + location.search);
+        }
+        if (alive) poll();
+      } catch (error) {
+        if (alive) setConnectionError(error.message);
+      }
+    }
+    connect();
+    return () => { alive = false; controller.abort(); clearTimeout(timer); };
+  }, []);
+
+  const showError = useCallback((text) => {
+    setLocalNotice({ id: 'local-' + Date.now(), text, kind: 'error' });
+  }, []);
+
+  const action = useCallback((type, data = {}) => {
+    if (type === 'prefs') {
+      setState((previous) => ({ ...previous, preferences: { ...previous.preferences, ...data } }));
+    }
+    if (type === 'draft') {
+      setState((previous) => ({ ...previous, drafts: { ...previous.drafts, [data.id]: data.draft } }));
+    }
+    const next = pending.current.then(async () => {
+      try {
+        await request('/api/action', { ...json({ action: type, ...data }), keepalive: type === 'draft' });
+        return true;
+      } catch (error) {
+        showError(error.message);
+        return false;
+      }
+    });
+    pending.current = next;
+    return next;
+  }, [showError]);
+
+  const control = useCallback((id, op, value) => action('control', { id, op, value }), [action]);
+
+  useEffect(() => {
+    function toggle(event) {
+      if (event.code === 'Space' && !event.repeat && !state?.dialog && !lyricsRow && !logOpen && !resultRow &&
+          !event.target.closest?.('button, input, textarea, select, a, [contenteditable]')) {
+        event.preventDefault();
+        action('toggle');
+      }
+    }
+    window.addEventListener('keydown', toggle);
+    return () => window.removeEventListener('keydown', toggle);
+  }, [action, Boolean(state?.dialog), lyricsRow, logOpen, resultRow]);
+
+  const notice = localNotice || state?.feedback;
+  useEffect(() => {
+    if (!notice) return;
+    const timeout = window.setTimeout(() => {
+      if (localNotice) setLocalNotice(null);
+      else setDismissed(notice.id);
+    }, notice.kind === 'error' ? 7500 : 3700);
+    return () => clearTimeout(timeout);
+  }, [notice?.id]);
+
+  function openPage(id) {
+    setPage(id);
+    action('page', { page: id });
+  }
+
+  function openAlbum(id) {
+    openPage('albums');
+    if (id) action('album-open', { id });
+  }
+
+  function showLyrics(row) {
+    setLyricsRow(row);
+    action('lyrics-open', { id: row.id });
+  }
+
+  async function upload(files, viewer) {
+    if (!files.length || uploading) return;
+    setUploading(true);
+    const errors = [];
+    let importedId;
+    await pending.current;
+    for (const file of files) {
+      try {
+        const imported = await request('/api/import-mp3', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream',
+            'X-File-Name': encodeURIComponent(file.name), 'X-Viewer': encodeURIComponent(viewer) },
+          body: file,
+        });
+        importedId = imported.id;
+      } catch (error) {
+        errors.push(file.name + ' — ' + error.message);
+      }
+    }
+    if (importedId) {
+      selectionIntent.current = { id: importedId, until: Date.now() + 1800 };
+      setShowReview(true);
+      await action('select', { id: importedId });
+    }
+    setUploading(false);
+    if (errors.length) showError(errors.slice(0, 5).join('\n'));
+  }
+
+  const nav = <header className="app-header"><div className="header-inner">
+    <Logo />
+    {state && <nav aria-label="Разделы TwitchTune">{pages.map(({ id, label, icon: Icon }) =>
+      <button type="button" key={id} aria-current={id === page ? 'page' : undefined} onClick={() => openPage(id)}>
+        <Icon size={17} aria-hidden="true" /><span>{label}</span>
+      </button>)}</nav>}
+    {state && <div className="header-actions">
+      <IconButton icon={Terminal} label="Журнал событий" onClick={() => setLogOpen(true)} />
+      <Button kind={state.twitch.connected ? 'connected' : 'secondary'} icon={Radio}
+        disabled={state.twitch.connecting} onClick={() => action('connect')}
+        title={state.twitch.status}>{state.twitch.connected ? 'Twitch подключён' :
+          state.twitch.connecting ? 'Вход…' : 'Подключить Twitch'}</Button>
+    </div>}
+  </div></header>;
+
+  if (!state) return <div className="app">{nav}<main className="loading">
+    <Empty icon={connectionError ? CircleAlert : Radio} title={connectionError ? 'TwitchTune недоступен' : 'Подключаем TwitchTune'}
+      body={connectionError || 'Ожидаем загрузку локальной очереди и настроек.'} />
+  </main></div>;
+
+  function onSelect(row) {
+    setShowReview(true);
+    const intent = { id: row.id, until: Date.now() + 1800 };
+    selectionIntent.current = intent;
+    setState((previous) => ({ ...previous, selected: row }));
+    action('select', { id: row.id }).then((ok) => {
+      if (!ok && selectionIntent.current === intent) selectionIntent.current = null;
+    });
+  }
+  const goSettings = (service) => {
+    setSettingsService(typeof service === 'string' ? service : 'vk');
+    openPage('settings');
+  };
+  const shared = { state, action, onSelect, goSettings, goAlbums: openAlbum };
+  const reviewRow = state.selected || (state.now?.album_position ? state.queue.find((row) => row.id === state.currentId) : state.now);
+  return <div className="app">
+    <PixelBackdrop scene={state.preferences.scene} motion={state.preferences.motion} accent={accent}
+      playing={state.player.playing} spectrum={spectrum} />
+    {nav}
+    {connectionError && <div className="offline" role="status">Соединение с TwitchTune прервано. {connectionError}</div>}
+    <main className={'main-layout ' + (showReview && reviewRow ? 'has-review' : 'wide-workspace')}>
+      <div className="main-column">
+        {page === 'queue' && <Queue {...shared} upload={upload} busy={uploading}
+          showReview={showReview && !!reviewRow} toggleReview={() => setShowReview((value) => !value)} />}
+        {page === 'history' && <HistoryPage {...shared} />}
+        {page === 'ranking' && <Ranking {...shared} />}
+        {page === 'profiles' && <Profiles {...shared} />}
+        {page === 'albums' && <Albums {...shared} />}
+        {page === 'settings' && <SettingsPage {...shared} control={control}
+          musicService={settingsService} setMusicService={setSettingsService} />}
+      </div>
+      {showReview && reviewRow && <aside className="studio" aria-label="Оценка записи">
+        <Review key={reviewRow.id} row={reviewRow} state={state} action={action} showLyrics={showLyrics}
+          onShare={setResultRow} onClose={() => setShowReview(false)} />
+      </aside>}
+    </main>
+    <footer className="player-dock"><Player state={state} action={action} showLyrics={showLyrics}
+      spectrum={spectrum} accent={accent} /></footer>
+    {logOpen && <Modal title="Журнал событий" onClose={() => setLogOpen(false)} wide>
+      {state.log.length ? <pre className="event-log">{state.log.join('\n')}</pre> :
+        <Empty icon={Terminal} title="Событий пока нет" />}
+    </Modal>}
+    {lyricsRow && <Lyrics key={lyricsRow.id} row={lyricsRow} data={state.lyrics} action={action} onClose={() => setLyricsRow(null)} />}
+    {resultRow && state.preferences.shareCards &&
+      <ResultCard key={resultRow.id} row={resultRow} criteria={state.criteria} theme={themes[theme]}
+        onClose={() => setResultRow(null)} />}
+    {state.dialog && <Modal key={state.dialog.id} title={state.dialog.title || 'TwitchTune'} wide
+      onClose={() => control(state.dialog.id, 'reject')}>
+      {state.dialog.body.map((node, index) => <Controls key={node?.id ?? index} node={node} control={control} />)}
+    </Modal>}
+    {notice && notice.id !== dismissed && <div className={'toast ' + notice.kind} role={notice.kind === 'error' ? 'alert' : 'status'}>
+      {notice.kind === 'error' ? <CircleAlert size={18} /> : <CircleCheck size={18} />}
+      <span>{notice.text}</span><IconButton icon={X} label="Закрыть уведомление"
+        onClick={() => localNotice ? setLocalNotice(null) : setDismissed(notice.id)} />
+    </div>}
+  </div>;
+}
+
+createRoot(document.getElementById('root')).render(<App />);

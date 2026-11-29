@@ -1,10 +1,12 @@
 """Import a private copy of a local MP3; never move/delete the original."""
+import hashlib
 import math
 from limits import MAX_TRACK_SECONDS,MAX_TRACK_BYTES
 import uuid
 from pathlib import Path
 from mutagen.mp3 import MP3
 from PySide6.QtGui import QImage
+from recording_identity import mp3_recording_hash
 
 
 def import_mp3(store, folder, source, viewer='Вручную', cancelled=lambda: False):
@@ -19,11 +21,13 @@ def import_mp3(store, folder, source, viewer='Вручную', cancelled=lambda:
     cover = folder / (ident + '.cover.png')
     committed = False
     try:
+        digest = hashlib.sha256()
         with source.open('rb') as reader, temporary.open('xb') as writer:
             while chunk := reader.read(1024 * 1024):
                 if cancelled():
                     raise ValueError('Импорт отменён.')
                 writer.write(chunk)
+                digest.update(chunk)
         try:
             audio = MP3(temporary)
             duration = float(audio.info.length)
@@ -52,7 +56,8 @@ def import_mp3(store, folder, source, viewer='Вручную', cancelled=lambda:
             raise ValueError('Импорт отменён.')
         temporary.replace(path)
         result = store.add_local(dict(id=ident, title=title, artist=artist, track=track,
-                                      duration=duration, path=str(path),
+                                      duration=duration, path=str(path), audio_hash=digest.hexdigest(),
+                                      recording_hash=mp3_recording_hash(path),
                                       cover_path=str(cover) if cover.is_file() else ''), viewer)
         committed = True
         return result

@@ -1,0 +1,439 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import { chromium } from 'playwright';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const fixture = await readFile(join(root, 'tests', 'fixtures', 'silence-6s.mp3'));
+
+function engine(profile) {
+  const python = process.env.TWITCHTUNE_TEST_PYTHON ||
+    join(root, '.venv', ...(process.platform === 'win32' ? ['Scripts', 'python.exe'] : ['bin', 'python']));
+  const executable = process.env.TWITCHTUNE_TEST_EXE;
+  const staticDir = process.env.TWITCHTUNE_TEST_STATIC;
+  const linkFile = join(profile, 'test-url-' + randomUUID() + '.txt');
+  const child = spawn(executable || python, executable
+    ? ['--no-browser', '--smoke-test', '--url-file', linkFile, ...(staticDir ? ['--static-dir', staticDir] : [])]
+    : ['web_app.py', '--no-browser'], {
+    cwd: root,
+    env: { ...process.env, TWITCHTUNE_PROFILE_DIR: profile, QT_QPA_PLATFORM: 'offscreen', PYTHONUTF8: '1' },
+  });
+  let output = '';
+  child.stderr.on('data', (part) => { output += part; });
+  let url;
+  const ready = new Promise((resolve, reject) => {
+    let probe;
+    const stop = () => { clearTimeout(timer); clearInterval(probe); };
+    const timer = setTimeout(() => { stop(); reject(new Error('TwitchTune startup timed out\n' + output)); }, 25000);
+    if (executable) probe = setInterval(async () => {
+      try {
+        const candidate = (await readFile(linkFile, 'utf8')).trim();
+        if (!candidate.includes('#session=')) return;
+        url = candidate;
+        stop(); resolve(url);
+      } catch (error) {
+        if (error.code !== 'ENOENT') { stop(); reject(error); }
+      }
+    }, 120);
+    child.once('error', (error) => { stop(); reject(error); });
+    child.once('exit', () => { stop(); if (!url) reject(new Error('TwitchTune exited\n' + output)); });
+    let stdout = '';
+    child.stdout.on('data', (part) => {
+      stdout += part;
+      url = /^http:\/\/127\.0\.0\.1:\d+\/#session=[A-Za-z0-9_-]+/m.exec(stdout)?.[0];
+      if (url) { clearTimeout(timer); resolve(url); }
+    });
+  });
+  return { child, ready, diagnostics: () => output };
+}
+
+test('production browser: import, playback, original review, beat, lyrics, history and dialogs', { timeout: 85000 }, async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'twitchtune-web-test-'));
+  const { child, ready, diagnostics } = engine(profile);
+  let browser;
+  try {
+    const url = await ready;
+    const origin = new URL(url).origin;
+    assert.equal((await fetch(origin + '/api/state')).status, 401);
+    assert.equal((await fetch(origin + '/api/session', { method: 'POST', headers: { Origin: 'https://example.com' } })).status, 403);
+    assert.equal((await fetch(origin + '/api/session', {
+      method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: 'неверный' }),
+    })).status, 401);
+    browser = await chromium.launch({ headless: true, ...(process.platform === 'win32' ? { channel: 'chrome' } : {}) });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 653 } });
+    page.setDefaultTimeout(9000);
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.goto(url);
+    await page.getByRole('heading', { name: 'Очередь', exact: true }).waitFor();
+    assert.equal(new URL(page.url()).hash, '');
+
+    const getState = () => page.evaluate(() => fetch('/api/state').then((response) => response.json()));
+    assert.equal((await getState()).preferences.theme, 'green');
+    assert.equal((await getState()).preferences.scene, 'meter');
+    const openPage = (name) => page.getByRole('navigation').getByRole('button', { name, exact: true }).click();
+    const queue = () => page.getByRole('region', { name: 'Очередь', exact: true });
+    const review = () => page.getByRole('region', { name: 'Оценка', exact: true });
+    const player = () => page.getByRole('region', { name: 'Плеер', exact: true });
+    const waitState = async (condition) => {
+      const deadline = Date.now() + 8000;
+      do {
+        if (await page.evaluate(condition)) return;
+        await new Promise((resolve) => setTimeout(resolve, 90));
+      } while (Date.now() < deadline);
+      assert.fail('Состояние движка не обновилось: ' + condition);
+    };
+
+    await page.getByRole('button', { name: 'Подключить Twitch', exact: true }).click();
+    const twitchDialog = page.getByRole('dialog', { name: 'Twitch Client ID' });
+    await twitchDialog.waitFor();
+    await twitchDialog.getByRole('button', { name: 'Закрыть', exact: true }).click();
+    await twitchDialog.waitFor({ state: 'hidden' });
+
+    await page.getByRole('textbox', { name: 'Ник зрителя', exact: true }).fill('web_tester');
+    await page.getByLabel('Файлы MP3').setInputFiles([
+      { name: 'Сигнал.mp3', mimeType: 'audio/mpeg', buffer: fixture },
+      { name: 'Грув.mp3', mimeType: 'audio/mpeg', buffer: fixture },
+      { name: 'Ритм.mp3', mimeType: 'audio/mpeg', buffer: fixture },
+    ]);
+    const track = queue().getByRole('button', { name: /Сигнал.*web_tester/ });
+    const beat = queue().getByRole('button', { name: /Грув.*web_tester/ });
+    await queue().getByRole('button', { name: /Ритм.*web_tester/ }).waitFor();
+    await track.click();
+    await review().getByText('Сигнал', { exact: true }).waitFor();
+
+    await review().getByRole('button', { name: 'Текст песни' }).click();
+    const lyrics = page.getByRole('dialog', { name: 'Текст песни' });
+    await lyrics.getByRole('button', { name: 'Вставить свой текст' }).click();
+    await lyrics.getByRole('textbox', { name: 'Свой текст' }).fill('Мой текст\n' + 'Вторая строка\n'.repeat(75));
+    await lyrics.getByRole('button', { name: 'Сохранить текст' }).click();
+    await lyrics.getByText('Мой текст', { exact: false }).waitFor();
+    const lyricsText = lyrics.getByLabel('Прокручиваемый текст песни');
+    assert(await lyricsText.evaluate((node) => {
+      if (node.scrollHeight <= node.clientHeight) return false;
+      node.scrollTop = node.scrollHeight;
+      const panel = node.closest('dialog').getBoundingClientRect();
+      return node.scrollTop > 0 && node.getBoundingClientRect().bottom <= panel.bottom &&
+        panel.top >= 0 && panel.bottom <= innerHeight;
+    }));
+    const handle = lyrics.locator('.drag-handle');
+    const beforeDrag = await handle.boundingBox();
+    await page.mouse.move(beforeDrag.x + 180, beforeDrag.y + 15);
+    await page.mouse.down();
+    await page.mouse.move(beforeDrag.x + 320, beforeDrag.y + 30, { steps: 7 });
+    await page.mouse.up();
+    assert((await handle.boundingBox()).x > beforeDrag.x + 100);
+    await page.setViewportSize({ width: 390, height: 653 });
+    await page.waitForFunction(() => {
+      const rect = document.querySelector('.modal.modeless').getBoundingClientRect();
+      return rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight;
+    });
+    await lyrics.getByRole('button', { name: 'Закрыть', exact: true }).click();
+    await page.setViewportSize({ width: 1365, height: 653 });
+
+    let releaseVolume, volumeReceived;
+    const hold = new Promise((resolve) => { releaseVolume = resolve; });
+    const requested = new Promise((resolve) => { volumeReceived = resolve; });
+    const slowVolume = async (route) => {
+      if (route.request().postDataJSON().action === 'volume') {
+        volumeReceived();
+        await hold;
+      }
+      await route.continue();
+    };
+    await page.route('**/api/action', slowVolume);
+    const volume = player().getByRole('slider', { name: 'Громкость' });
+    try {
+      await volume.press('End');
+      await Promise.race([requested, new Promise((_, reject) => {
+        const timer = setTimeout(() => reject(new Error('Volume change was not sent')), 4000);
+        timer.unref();
+        requested.then(() => clearTimeout(timer));
+      })]);
+      assert.equal(await volume.inputValue(), '100');
+      await page.waitForResponse('**/api/state');
+      assert.equal(await volume.inputValue(), '100');
+    } finally {
+      releaseVolume();
+    }
+    await waitState(async () => (await (await fetch('/api/state')).json()).player.volume === 100);
+    await page.unroute('**/api/action', slowVolume);
+
+    await queue().getByRole('button', { name: 'Воспроизвести Сигнал', exact: true }).click();
+    await player().getByRole('button', { name: 'Пауза', exact: true }).waitFor();
+    assert.equal(await page.locator('.pixel-backdrop').getAttribute('data-playback'), 'playing');
+    await player().locator('.waveform-seek').waitFor();
+    assert.equal((await getState()).player.waveform.length, 144);
+    await player().getByRole('button', { name: 'Пауза', exact: true }).click();
+    await player().getByRole('button', { name: 'Воспроизвести', exact: true }).waitFor();
+    assert.equal(await page.locator('.pixel-backdrop').getAttribute('data-playback'), 'idle');
+
+    await review().getByRole('checkbox', { name: 'Оценивать текст' }).uncheck();
+    assert.equal(await review().getByRole('button', { name: 'Текст: 6', exact: true }).isDisabled(), true);
+    for (const label of ['Бит', 'Флоу', 'Вайб', 'Сведение / мастеринг']) {
+      await review().getByRole('button', { name: label + ': 6', exact: true }).click();
+    }
+    await review().getByRole('button', { name: 'Сохранить оценку' }).click();
+    await waitState(async () => {
+      const state = await (await fetch('/api/state')).json();
+      return [...state.queue, ...state.history].some((row) => row.title === 'Сигнал' && row.rating === 66);
+    });
+    const scoredState = await getState();
+    const original = [...scoredState.queue, ...scoredState.history].find((row) => row.title === 'Сигнал');
+    assert.equal(original.review.version, 1);
+    assert.equal(original.review.text_enabled, false);
+    if (process.env.TWITCHTUNE_TEST_SCREENSHOT) {
+      const dismiss = page.getByRole('button', { name: 'Закрыть уведомление' });
+      if (await dismiss.isVisible()) await dismiss.click();
+      await page.screenshot({ path: process.env.TWITCHTUNE_TEST_SCREENSHOT });
+    }
+
+    await beat.click();
+    await review().getByText('Грув', { exact: true }).first().waitFor();
+    await review().getByRole('button', { name: 'Бит', exact: true }).click();
+    assert.equal(await review().getByRole('checkbox', { name: 'Оценивать текст' }).count(), 0);
+    for (const label of ['Мелодия', 'Грув', 'Ударные', 'Бас', 'Аранжировка', 'Сведение / мастеринг']) {
+      await review().getByRole('button', { name: label + ': 5', exact: true }).click();
+    }
+    await review().getByRole('button', { name: 'Сохранить оценку' }).click();
+    await waitState(async () => (await (await fetch('/api/state')).json()).selected?.review?.mode === 'beat');
+    const savedBeat = (await getState()).selected;
+    assert.equal(savedBeat.rating, 55);
+    await queue().getByRole('button', { name: 'Завершить', exact: true }).click();
+    await openPage('История');
+    await page.getByText('55/66', { exact: true }).waitFor();
+    await page.getByRole('textbox', { name: 'Поиск в истории' }).fill('Грув');
+    await page.getByRole('button', { name: /Грув.*web_tester/ }).click();
+    await page.getByRole('button', { name: 'Вернуть в очередь', exact: true }).click();
+    await waitState(async () => (await (await fetch('/api/state')).json()).queue.some((item) => item.review?.mode === 'beat'));
+
+    await openPage('Зрители');
+    await page.getByRole('button', { name: /web_tester.*3 заявок/ }).click();
+    await page.getByRole('button', { name: 'Выдать VIP', exact: true }).last().click();
+    await page.getByText('VIP · 3/3', { exact: true }).waitFor();
+
+    await openPage('Настройки');
+    await page.getByText('VK Музыка', { exact: false }).first().waitFor();
+    await page.getByRole('button', { name: 'Яндекс Музыка', exact: true }).click();
+    await page.getByRole('heading', { name: 'ЯНДЕКС МУЗЫКА / ПРЯМАЯ ЗАГРУЗКА', exact: true }).waitFor();
+    await page.getByRole('button', { name: /Горизонт/ }).click();
+    assert.equal(await page.locator('.pixel-backdrop').getAttribute('data-scene'), 'horizon');
+    const canvas = page.locator('.pixel-backdrop');
+    const canvasArea = await canvas.boundingBox();
+    await page.mouse.move(canvasArea.x + 25, canvasArea.y + 121);
+    await page.waitForFunction(() => {
+      const canvas = document.querySelector('.pixel-backdrop');
+      const x = Math.floor(25 * canvas.width / canvas.clientWidth);
+      const y = Math.floor(121 * canvas.height / canvas.clientHeight);
+      const alpha = canvas.getContext('2d').getImageData(x, y, 1, 1).data[3];
+      return alpha > 18 && getComputedStyle(canvas).pointerEvents === 'none';
+    });
+    const thumbColor = () => page.locator('.main-layout').evaluate((element) =>
+      getComputedStyle(element, '::-webkit-scrollbar-thumb').backgroundColor);
+    const greenThumb = await thumbColor();
+    assert.notEqual(greenThumb, 'rgba(0, 0, 0, 0)');
+    await page.getByRole('button', { name: 'Фиолетовый', exact: true }).click();
+    assert.notEqual(await thumbColor(), greenThumb);
+    await page.getByRole('checkbox', { name: /Показывать/ }).uncheck();
+    await waitState(async () => {
+      const state = await (await fetch('/api/state')).json();
+      return state.preferences.theme === 'violet' && state.preferences.scene === 'horizon' && !state.preferences.beat;
+    });
+    await review().getByRole('button', { name: 'Бит', exact: true }).waitFor({ state: 'hidden' });
+
+    await openPage('Очередь');
+    const deleteRhythm = queue().getByRole('button', { name: 'Удалить Ритм', exact: true });
+    await deleteRhythm.click();
+    const confirmation = page.getByRole('dialog', { name: 'Вы уверены, что хотите удалить?' });
+    await confirmation.getByRole('button', { name: 'Нет', exact: true }).click();
+    await confirmation.waitFor({ state: 'hidden' });
+    await deleteRhythm.click();
+    await confirmation.waitFor();
+    assert.match(await confirmation.textContent(), /Ритм/);
+    await confirmation.getByRole('button', { name: 'Да', exact: true }).click();
+    await confirmation.waitFor({ state: 'hidden' });
+    await queue().getByRole('button', { name: /Ритм.*web_tester/ }).waitFor({ state: 'hidden' });
+
+    const longLink = 'https://music.yandex.ru/album/41312302/track/149619433?utm_medium=copy_link&ref_id=' + '0'.repeat(120);
+    await page.getByRole('textbox', { name: 'Ссылка на трек' }).fill(longLink);
+    await queue().getByRole('button', { name: 'Добавить', exact: true }).click();
+    await queue().getByRole('button', { name: /^Трек Яндекс Музыки.*149619433/ }).click();
+    await queue().getByText('Нужен вход Яндекс', { exact: true }).waitFor();
+    assert.equal(await queue().getByRole('link', { name: 'Открыть в Яндексе' }).getAttribute('href'),
+      'https://music.yandex.ru/album/41312302/track/149619433');
+    assert(await queue().getByRole('button', { name: 'Проверить и повторить' }).isDisabled());
+
+    const longTitle = 'A'.repeat(135);
+    await page.getByLabel('Файлы MP3').setInputFiles({ name: longTitle + '.mp3', mimeType: 'audio/mpeg', buffer: fixture });
+    await review().getByText(longTitle, { exact: true }).waitFor();
+    const reviewFits = () => page.evaluate(() => {
+      const review = document.querySelector('.review');
+      return review.scrollWidth <= review.clientWidth + 2 && document.documentElement.scrollWidth <= innerWidth;
+    });
+    assert.equal(await reviewFits(), true);
+
+    await queue().getByRole('button', { name: 'Воспроизвести Сигнал', exact: true }).click();
+    await player().getByRole('button', { name: 'Пауза', exact: true }).waitFor();
+    await player().getByRole('slider', { name: 'Позиция воспроизведения' }).press('End');
+    await waitState(async () => (await (await fetch('/api/state')).json()).history.some((row) => row.title === 'Сигнал'));
+    const retagged = Buffer.concat([fixture, Buffer.from('TAG'), Buffer.alloc(125)]);
+    await page.getByLabel('Файлы MP3').setInputFiles({ name: 'Сигнал снова.mp3', mimeType: 'audio/mpeg', buffer: retagged });
+    const duplicate = queue().locator('.track-row').filter({
+      has: page.getByRole('button', { name: 'Удалить Сигнал снова', exact: true }),
+    });
+    await duplicate.getByText('Уже прослушано', { exact: true }).waitFor();
+
+    await openPage('Рейтинг');
+    const ranking = page.getByRole('region', { name: 'Рейтинг', exact: true });
+    await ranking.getByText('66/66', { exact: true }).waitFor();
+    assert.equal(await ranking.locator('.rank-score').first().textContent(), '66/66');
+    await ranking.getByRole('button', { name: 'Неделя', exact: true }).click();
+    await ranking.getByText('55/66', { exact: true }).waitFor();
+    await ranking.getByRole('button', { name: 'Месяц', exact: true }).click();
+    await ranking.getByText('66/66', { exact: true }).waitFor();
+    await ranking.getByRole('button', { name: 'Стрим', exact: true }).click();
+    await ranking.getByRole('button', { name: 'Новый стрим', exact: true }).click();
+    await ranking.getByRole('button', { name: 'Начать новый стрим', exact: true }).click();
+    await ranking.getByText('За этот период пока нет оценок', { exact: true }).waitFor();
+    await ranking.getByRole('button', { name: 'Неделя', exact: true }).click();
+    await ranking.getByText('66/66', { exact: true }).waitFor();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await reviewFits(), true);
+    assert.deepEqual(errors, []);
+    assert(!diagnostics().includes('Traceback'), diagnostics());
+
+    await openPage('Настройки');
+    await page.getByRole('button', { name: 'Завершить TwitchTune' }).click();
+    await new Promise((resolve, reject) => {
+      if (child.exitCode !== null) { resolve(); return; }
+      const timer = setTimeout(() => reject(new Error('TwitchTune did not exit\n' + diagnostics())), 8000);
+      child.once('exit', () => { clearTimeout(timer); resolve(); });
+    });
+    assert.equal(child.exitCode, 0, diagnostics());
+  } finally {
+    if (browser) await browser.close();
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise((resolve) => child.once('exit', resolve));
+      child.kill();
+      await exited;
+    }
+    await rm(profile, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('opt-in audio, draft recovery after a process crash, and a shareable result', { timeout: 85000 }, async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'twitchtune-recovery-test-'));
+  let runtime = engine(profile);
+  let browser;
+  async function stop() {
+    const { child } = runtime;
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = new Promise((resolve) => child.once('exit', resolve));
+    child.kill();
+    await exited;
+  }
+  try {
+    browser = await chromium.launch({ headless: true, ...(process.platform === 'win32' ? { channel: 'chrome' } : {}) });
+    const page = await browser.newPage({ viewport: { width: 1260, height: 790 }, acceptDownloads: true });
+    page.setDefaultTimeout(10000);
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: {
+        async writeText(value) { window.copiedCard = value; },
+      } });
+    });
+    const state = () => page.evaluate(() => fetch('/api/state').then((response) => response.json()));
+    const action = (body) => page.evaluate((body) => fetch('/api/action', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    }).then((response) => response.status), body);
+    const waitState = (expression, arg) => page.waitForFunction(expression, arg);
+    const heading = (name) => page.getByRole('heading', { name, exact: true });
+    const tab = (name) => page.getByRole('navigation').getByRole('button', { name, exact: true }).click();
+    const player = page.getByRole('region', { name: 'Плеер' });
+    const review = page.getByRole('region', { name: 'Оценка' });
+    const option = (name) => page.getByRole('checkbox', { name, exact: true });
+    await page.goto(await runtime.ready);
+    await heading('Очередь').waitFor();
+    const { preferences } = await state();
+    for (const key of ['normalization', 'recovery', 'shareCards']) assert.equal(preferences[key], false);
+    await tab('Настройки');
+    for (const name of ['Выравнивание громкости и лимитер', 'Восстанавливать позицию и черновики оценок', 'Карточки результатов']) {
+      assert.equal(await option(name).isChecked(), false);
+      await option(name).check();
+    }
+    await waitState(async () => {
+      const prefs = (await (await fetch('/api/state')).json()).preferences;
+      return prefs.normalization && prefs.recovery && prefs.shareCards;
+    });
+    await tab('Очередь');
+    await page.getByLabel('Файлы MP3').setInputFiles({ name: 'Тест восстановления.mp3', mimeType: 'audio/mpeg', buffer: fixture });
+    await page.getByRole('button', { name: 'Воспроизвести Тест восстановления', exact: true }).click();
+    await player.getByRole('button', { name: 'Пауза', exact: true }).click();
+    assert.equal(await action({ action: 'seek', position: 3400 }), 202);
+    await waitState(async () => (await (await fetch('/api/state')).json()).player.position === 3400);
+    await review.getByRole('button', { name: 'Бит', exact: true }).click();
+    await review.getByRole('button', { name: 'Мелодия: 5', exact: true }).click();
+    await review.getByRole('textbox', { name: 'Комментарий', exact: true }).fill('Черновик до сбоя');
+    const id = (await state()).now.id;
+    await waitState(async (id) => {
+      const draft = (await (await fetch('/api/state')).json()).drafts[id];
+      return draft?.beat?.melody === 5 && draft.comment === 'Черновик до сбоя';
+    }, id);
+    assert.equal(await review.getByRole('button', { name: 'Поделиться оценкой' }).count(), 0);
+    await stop();
+
+    runtime = engine(profile);
+    await page.goto(await runtime.ready);
+    await heading('Очередь').waitFor();
+    await player.getByText('Позиция восстановлена', { exact: true }).waitFor();
+    const recovered = await state();
+    assert.equal(recovered.now.id, id);
+    assert.equal(recovered.player.playing, false);
+    assert.equal(recovered.player.position, 3400);
+    assert.equal(await review.getByRole('textbox', { name: 'Комментарий', exact: true }).inputValue(), 'Черновик до сбоя');
+    assert.equal(await review.getByRole('button', { name: 'Мелодия: 5', exact: true }).getAttribute('aria-pressed'), 'true');
+    await player.getByRole('button', { name: 'Воспроизвести', exact: true }).click();
+    await waitState(async () => (await (await fetch('/api/state')).json()).player.position > 3400);
+    await player.getByRole('button', { name: 'Пауза', exact: true }).click();
+    for (const label of ['Грув', 'Ударные', 'Бас', 'Аранжировка', 'Сведение / мастеринг']) {
+      await review.getByRole('button', { name: label + ': 5', exact: true }).click();
+    }
+    await review.getByRole('button', { name: 'Сохранить оценку', exact: true }).click();
+    await review.getByRole('button', { name: 'Поделиться оценкой' }).click();
+    assert.equal((await state()).drafts[id], undefined);
+    const card = page.getByRole('dialog', { name: 'Карточка результата', exact: true });
+    await card.getByText('55/66', { exact: true }).waitFor();
+    await card.getByText('Черновик до сбоя', { exact: true }).waitFor();
+    await card.getByText('Мелодия', { exact: true }).waitFor();
+    await card.getByRole('textbox', { name: 'Ссылка на запись' }).fill('https://example.com/song');
+    assert.equal(await card.getByRole('link').getAttribute('href'), 'https://example.com/song');
+    await card.getByRole('button', { name: 'Копировать результат' }).click();
+    const copied = await page.evaluate(() => window.copiedCard);
+    assert.match(copied, /Мелодия — 5\/6/);
+    assert.match(copied, /https:\/\/example.com\/song/);
+    const waitDownload = page.waitForEvent('download');
+    await card.getByRole('button', { name: 'Скачать PNG' }).click();
+    const download = await waitDownload;
+    assert.match(download.suggestedFilename(), /\.png$/);
+    const png = await readFile(await download.path());
+    assert.equal(png.subarray(1, 4).toString(), 'PNG');
+    await card.getByRole('button', { name: 'Закрыть', exact: true }).click();
+    await tab('Настройки');
+    await option('Восстанавливать позицию и черновики оценок').uncheck();
+    await option('Карточки результатов').uncheck();
+    await waitState(async () => {
+      const prefs = (await (await fetch('/api/state')).json()).preferences;
+      return !prefs.recovery && !prefs.shareCards;
+    });
+    assert.equal(await review.getByRole('button', { name: 'Поделиться оценкой' }).count(), 0);
+  } finally {
+    if (browser) await browser.close();
+    await stop();
+    await rm(profile, { recursive: true, force: true, maxRetries: 6 });
+  }
+});

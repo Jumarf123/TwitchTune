@@ -1,0 +1,687 @@
+"""Connect the React interface to the existing TwitchTune runtime."""
+from collections import OrderedDict
+from pathlib import Path
+from urllib.parse import urlencode, urlsplit
+import json
+import logging
+import time
+
+from PySide6.QtCore import QObject, QTimer, Qt, QUrl, Signal, Slot
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtMultimedia import QMediaPlayer
+
+from app import APP, Main, TELEGRAM_PAUSED
+from core import save_config
+from audio_visualizer import BANDS
+from browser_session import SESSION_BROWSERS
+from recording_identity import mp3_recording_hash, recording_keys
+from lyrics import LyricsError, exact_match, plain_text, song_query
+from media import recover_soundcloud_artist, soundcloud_lyrics
+from soundcloud_text import lyrics_record
+from ratings import BEAT_CRITERIA, CRITERIA, beat_details, details
+from source_metadata import yandex_reference
+from yandex_direct import check_session
+from web_dialogs import DialogProjection
+from web_waveform import read_peaks
+from web_spectrum import SpectrumFeed
+from web_playback import WebPlayback
+
+TRACK_KEYS = ('id', 'title', 'artist', 'track', 'viewer', 'source', 'duration', 'status',
+              'rating', 'rating_scale', 'comment', 'album_id', 'album_position', 'error',
+              'reward_title', 'vip_priority', 'reward_priority', 'donation_priority',
+              'donation_amount', 'donation_currency', 'finished_at', 'rated_at')
+THEMES = ('violet', 'green', 'red', 'black')
+SCENES = ('orbit', 'horizon', 'meter')
+DEFAULT_THEME = 'green'
+DEFAULT_SCENE = 'meter'
+OPT_IN = ('normalization', 'recovery', 'shareCards')
+PAGES = {'queue': 0, 'profiles': 1, 'history': 2, 'settings': 3, 'albums': 4, 'telegram': 5, 'ranking': 2}
+
+
+def track_view(row):
+    if not row:
+        return None
+    display = {key: row.get(key) for key in TRACK_KEYS}
+    url = row.get('url') or row.get('recording_url')
+    if isinstance(url, str):
+        try:
+            parsed = urlsplit(url)
+            if parsed.scheme == 'https' and parsed.hostname and not parsed.username and not parsed.password:
+                display['sourceUrl'] = url
+        except ValueError:
+            pass
+    if row['source'] == 'Яндекс Музыка':
+        try:
+            _, canonical = yandex_reference(row['url'])
+        except ValueError:
+            pass
+        else:
+            display['sourceUrl'] = canonical
+            if row['title'] == row['url']:
+                display['title'] = 'Трек Яндекс Музыки · ' + canonical.rsplit('/', 1)[-1]
+    return display | {
+        'cover': bool(row.get('cover_path')),
+        'playable': bool(row.get('path')),
+        'replacement': bool(row.get('replacement')),
+        'review': beat_details(row) or details(row),
+        'textDefault': row.get('submitted_lyrics') != '' or bool(row.get('manual_lyrics')),
+        'lyricsStored': bool(row.get('manual_lyrics') or row.get('submitted_lyrics')),
+    }
+
+
+def lyrics_view(row, records, artist, title):
+    selected = []
+    for record in records:
+        text = plain_text(record)
+        instrumental = record.get('instrumental') is True
+        if not text and not instrumental:
+            continue
+        source = record.get('source', 'LRCLIB')
+        selected.append({
+            'artistName': record.get('artistName', ''), 'trackName': record.get('trackName', ''),
+            'albumName': record.get('albumName', ''), 'duration': record.get('duration', 0),
+            'source': source, 'sourceUrl': record.get('sourceUrl', ''), 'plainLyrics': text,
+            'instrumental': instrumental, 'cachedCopy': bool(record.get('cachedCopy')),
+            'descriptionFallback': bool(record.get('descriptionFallback')),
+            'recommended': (source in ('Вручную', 'От зрителя', 'SoundCloud', 'Яндекс Музыка')
+                            or exact_match(record, artist, title, row.get('duration', 0))),
+        })
+    return selected
+
+
+class WebMain(Main):
+    def __init__(self, **options):
+        self.open_browser = None
+        self.web_runtime = True
+        super().__init__(**options)
+        self.playback = WebPlayback(self, APP / 'runtime')
+
+    def play_row(self, row, *, restore=None):
+        if not row or not row['path'] or row['source'] == 'Альбом' or row['id'] == self.current:
+            self.playback.cancel()
+            super().play_row(row)
+            return
+        play = super().play_row
+        self.playback.open(row, lambda path, autoplay: play(row, playback_path=path, autoplay=autoplay), restore)
+
+    def play_album_at(self, album, index=0, *, restore=None):
+        tracks = self.store.album_tracks(album)
+        if not 0 <= index < len(tracks) or not all(row['path'] and Path(row['path']).is_file() for row in tracks):
+            super().play_album_at(album, index)
+            return
+        play = super().play_album_at
+        self.playback.open(tracks[index], lambda path, autoplay: play(album, index, playback_path=path, autoplay=autoplay),
+                           restore)
+
+    def toggle(self):
+        if self.playback.preparing:
+            self.playback.cancel()
+        elif not self.playback.seek:
+            super().toggle()
+
+    def skip_current(self):
+        self.playback.cancel()
+        super().skip_current()
+
+    def previous(self):
+        self.playback.cancel()
+        super().previous()
+
+    def clear_current(self):
+        self.playback.seek = None
+        self.playback.restored = False
+        self.playback.cancel()
+        super().clear_current()
+
+    def finish_deleted_request(self, row):
+        self.playback.forget_draft(row['id'])
+        super().finish_deleted_request(row)
+
+    def closeEvent(self, event):
+        self.playback.checkpoint()
+        if self.exit_requested or not self.background_tray or not self.cfg.get('telegram_keep_running') or self.smoke_test:
+            self.playback.cancel()
+        super().closeEvent(event)
+
+    def restore_from_tray(self):
+        if self.open_browser:
+            self.open_browser()
+
+
+class WebBridge(QObject):
+    command = Signal(object)
+    imported = Signal(str)
+
+    def __init__(self, application, main):
+        super().__init__()
+        self.main = main
+        self.command.connect(self.dispatch, Qt.QueuedConnection)
+        self.imported.connect(self.on_import, Qt.QueuedConnection)
+        self.music_panels = {'vk': main.vk_settings, 'yandex': main.yandex_settings_box}
+        self.projection = DialogProjection({main.desktop_appearance, main.palette_options, *self.music_panels.values()})
+        application.installEventFilter(self.projection)
+        self.page = 'queue'
+        self.album_id = None
+        self.profile_key = None
+        start = main.cfg.get('web_stream_start')
+        if not isinstance(start, (int, float)) or not 0 < start <= time.time():
+            start = time.time()
+            main.cfg['web_stream_start'] = start
+            save_config(APP, main.cfg)
+        self.stream_start = start
+        self.yandex_checking = None
+        self.waveforms = OrderedDict()
+        self.waveform_job = None
+        self.spectrum_feed = SpectrumFeed(BANDS)
+        main.audio_waves.levelsChanged.connect(self.publish_spectrum)
+        main.audio.volumeChanged.connect(self.publish_spectrum)
+        main.audio.mutedChanged.connect(self.publish_spectrum)
+        self.feedback = None
+        self.lyrics = None
+        self.lyrics_revision = 0
+        self.verification = None
+        self.genius_browser_profile = None
+        application.aboutToQuit.connect(self.close_verification)
+        self.state = {}
+        self.revision = 0
+        self.publication = ('"0"', b'{}')
+        self.library_key = None
+        self.library_state = {}
+        self.transport_revision = 0
+        self.timer = QTimer(self)
+        self.timer.setInterval(400)
+        self.timer.timeout.connect(self.publish)
+        self.timer.start()
+        main.playback.restore()
+        self.publish()
+        QTimer.singleShot(0, self.backfill_recordings)
+
+    def backfill_recordings(self):
+        if not self.main.closing:
+            self.main.run_async(lambda: self.main.store.backfill_recording_hashes(mp3_recording_hash),
+                                lambda _: self.publish())
+
+    def publish_spectrum(self, *_):
+        wave = self.main.audio_waves
+        audible = wave.playing and not self.main.audio.isMuted() and self.main.audio.volume() > 0
+        self.spectrum_feed.publish(wave.levels if audible else (0.,) * BANDS)
+
+    def publish(self):
+        if self.main.closing:
+            return
+        try:
+            state = self.snapshot()
+            if state != self.state:
+                payload = json.dumps(state, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+                self.state = state
+                self.revision += 1
+                self.publication = (f'"{self.revision}"', payload)
+        except Exception:
+            logging.exception('Не удалось обновить данные веб-интерфейса')
+
+    def snapshot(self):
+        main, store = self.main, self.main.store
+        row = store.get(main.playing_track_id()) if main.current else None
+        current = track_view(row)
+        waveform = self.waveform_for(row)
+        settings = main.settings_scroll.widget() if self.page == 'settings' else None
+        controls, dialog = self.projection.snapshot(settings)
+        music = {key: self.projection.widget(panel, root=True) for key, panel in self.music_panels.items()} if settings else None
+        telegram = None
+        if self.page == 'telegram' and not TELEGRAM_PAUSED:
+            telegram = self.projection.widget(main.tabs.widget(5), root=True)
+        album = None
+        if self.album_id or (self.page == 'albums' and main.albums_panel.album_id):
+            ident = self.album_id or main.albums_panel.album_id
+            request = store.album_request(ident)
+            if request:
+                album = {'id': ident, 'request': track_view(request),
+                         'tracks': [track_view(row) for row in store.album_tracks(ident)]}
+        prefs = main.cfg.get('web_preferences') or {}
+        theme = prefs.get('theme', DEFAULT_THEME)
+        motion = prefs.get('motion', 'soft')
+        scene = prefs.get('scene', DEFAULT_SCENE)
+        return {
+            'ranking': {'streamStart': self.stream_start},
+            'desktop': {'keepRunning': bool(main.cfg.get('telegram_keep_running'))},
+            'yandex': {'mode': main.cfg.get('yandex_auth', ''), 'checking': self.yandex_checking,
+                       'sources': dict(SESSION_BROWSERS, cookies='Файл cookies.txt')},
+            **self.library_view(),
+            'album': album,
+            'selected': track_view(main.selected()),
+            'now': current, 'currentId': main.current, 'albumIndex': getattr(main, 'album_track_index', 0),
+            'player': {
+                'playing': main.player.playbackState() == QMediaPlayer.PlayingState,
+                'preparing': bool(main.playback.preparing),
+                'restored': main.playback.restored,
+                'preparationError': main.playback.error,
+                'position': main.player.position(), 'duration': main.player.duration(),
+                'transportRevision': self.transport_revision,
+                'volume': round(main.audio.volume() * 100), 'message': main.now_viewer.text() if not current else '',
+                'levels': [round(level, 3) for level in main.audio_waves.levels],
+                'waveform': waveform,
+                'lyricsLabel': main.lyrics_button.text(), 'lyricsStatus': main.lyrics_button.toolTip(),
+            },
+            'twitch': {
+                'status': main.status.text(), 'connected': main.twitch_rewards_connected,
+                'connecting': not main.login.isEnabled(),
+                'rewards': [main.rewards.itemText(i) for i in range(main.rewards.count())],
+                'rewardIndex': main.rewards.currentIndex(), 'hasRewards': main.rewards.isEnabled(),
+                'canRefresh': main.reward_refresh_button.isEnabled(),
+                'canConfigure': main.reward_settings_button.isEnabled(),
+            },
+            'log': main.log.toPlainText().splitlines()[-120:],
+            'settings': controls, 'musicSettings': music, 'dialog': dialog, 'telegram': telegram, 'telegramPaused': TELEGRAM_PAUSED,
+            'preferences': {'theme': theme if theme in THEMES else DEFAULT_THEME,
+                            'motion': motion if motion in ('soft', 'static', 'off') else 'soft',
+                            'scene': scene if scene in SCENES else DEFAULT_SCENE,
+                            'beat': prefs.get('beat', True) is not False,
+                            **{key: prefs.get(key) is True for key in OPT_IN}},
+            'drafts': dict(main.playback.drafts),
+            'criteria': {'track': CRITERIA, 'beat': BEAT_CRITERIA},
+            'feedback': self.feedback, 'lyrics': self.lyrics,
+            'reviewPage': 'history' if main.tabs.currentIndex() == 2 else 'queue',
+            'closing': main.closing,
+        }
+
+    def library_view(self):
+        store = self.main.store
+        with store.lock:
+            key = store.db.total_changes, self.profile_key
+            if self.library_key != key:
+                self.library_state = self.read_library(store)
+                self.library_key = key
+        return self.library_state
+
+    def read_library(self, store):
+        albums = []
+        for item in store.albums():
+            album_view = {key: item[key] for key in ('id', 'title', 'artist', 'year', 'source', 'tracks', 'downloaded')}
+            request = store.album_request(item['id'])
+            album_view['artwork'] = track_view(request) if request and request.get('cover_path') else None
+            albums.append(album_view)
+        active_rows, history_rows = store.rows('active'), store.rows('history')
+        listened = store.listened_recordings()
+        heard_ids = {item['id'] for item in listened}
+        heard_keys = {key for item in listened for key in recording_keys(item)}
+
+        def active_track(item):
+            entry = track_view(item)
+            entry['heardBefore'] = item['id'] in heard_ids or not heard_keys.isdisjoint(recording_keys(item))
+            return entry
+
+        return {
+            'queue': [active_track(row) for row in active_rows],
+            'history': [track_view(row) for row in history_rows],
+            'profiles': store.profiles(),
+            'profileTracks': [track_view(row) for row in store.viewer_tracks(self.profile_key)] if self.profile_key else [],
+            'albums': albums,
+        }
+
+    def waveform_for(self, row):
+        if not row or not row.get('path'):
+            return []
+        path = Path(row['path'])
+        try:
+            stat = path.stat()
+        except OSError:
+            return []
+        key = (str(path), stat.st_size, stat.st_mtime_ns)
+        if key in self.waveforms:
+            self.waveforms.move_to_end(key)
+            return self.waveforms[key]
+        if self.waveform_job is None:
+            self.waveform_job = key
+
+            def finish(peaks):
+                self.waveform_job = None
+                self.waveforms[key] = peaks
+                while len(self.waveforms) > 16:
+                    self.waveforms.popitem(last=False)
+                self.publish()
+
+            self.main.run_async(lambda: read_peaks(path), finish, lambda _: finish([]))
+        return []
+
+    def cover_path(self, ident):
+        row = self.main.store.get(ident)
+        if row and row['cover_path']:
+            return row['cover_path']
+        return None
+
+    def notify(self, message, kind='success'):
+        previous = self.feedback['id'] if self.feedback else 0
+        self.feedback = {'id': previous + 1, 'text': str(message), 'kind': kind}
+
+    @Slot(str)
+    def on_import(self, ident):
+        self.main.refresh()
+        self.main.select_track(ident)
+        self.notify('MP3 добавлен в очередь')
+        self.publish()
+
+    def select(self, ident):
+        row = self.main.store.get(ident) if isinstance(ident, str) else None
+        if not row:
+            raise ValueError('Заявка не найдена.')
+        if not row['album_position']:
+            self.main.select_track(ident)
+        return row
+
+    @Slot(object)
+    def dispatch(self, data):
+        if self.main.closing:
+            return
+        try:
+            self.execute(data['action'], data)
+        except (ValueError, TypeError, KeyError, IndexError) as exc:
+            self.notify(exc, 'error')
+        except Exception:
+            logging.exception('Ошибка команды TwitchTune Web')
+            self.notify('Не удалось выполнить действие. Подробности в консоли TwitchTune.', 'error')
+        self.publish()
+
+    def execute(self, action, data):
+        main = self.main
+        ident = data.get('id')
+        direct = {'toggle': main.toggle, 'next': main.skip_current, 'previous': main.previous,
+                  'connect': main.connect_twitch, 'rewards': main.configure_rewards,
+                  'reward-create': main.create_twitch_reward,
+                  'reward-refresh': lambda: main.refresh_reward_catalog(manual=True),
+                  'quit': main.exit_application}
+        if action == 'control':
+            self.projection.handle(ident, data.get('op'), data.get('value'))
+        elif action == 'page':
+            page = data.get('page')
+            if page not in PAGES or page == 'telegram' and TELEGRAM_PAUSED:
+                raise ValueError('Раздел недоступен.')
+            self.page = page
+            main.tabs.setCurrentIndex(PAGES[page])
+        elif self.projection.active() and action != 'quit':
+            raise ValueError('Сначала закрой открытый диалог.')
+        elif action in direct:
+            direct[action]()
+        elif action == 'add':
+            main.viewer.setText(str(data.get('viewer', ''))[:100])
+            main.url.setText(str(data.get('url', ''))[:4096])
+            main.add_manual()
+        elif action == 'select':
+            self.select(ident)
+        elif action in ('play', 'find', 'retry', 'finish', 'delete', 'restore', 'move'):
+            row = self.select(ident)
+            actions = {'play': lambda: main.play_row(row), 'find': main.find_version,
+                       'retry': main.retry_selected, 'finish': main.skip_selected,
+                       'delete': lambda: main.confirm_delete_request(row), 'restore': main.restore_history,
+                       'move': lambda: main.move(-1 if data.get('delta') == -1 else 1)}
+            if action in ('find', 'retry', 'finish', 'move') and row['status'] in ('Прослушано', 'Пропущено'):
+                raise ValueError('Действие доступно для активной заявки.')
+            actions[action]()
+        elif action == 'rate':
+            self.save_rating(self.select(ident), data)
+        elif action == 'draft':
+            main.playback.remember_draft(ident, data.get('draft'))
+        elif action == 'new-stream':
+            self.stream_start = time.time()
+            main.cfg['web_stream_start'] = self.stream_start
+            save_config(APP, main.cfg)
+            self.notify('Новый стрим начат')
+        elif action == 'yandex-retry':
+            self.retry_yandex(ident, data.get('mode'))
+        elif action == 'reward-select' and main.rewards.isEnabled():
+            index = int(data['index'])
+            if not 0 <= index < main.rewards.count():
+                raise ValueError('Награда недоступна.')
+            main.rewards.setCurrentIndex(index)
+            main.choose_reward(index)
+        elif action == 'seek' and main.current:
+            self.transport_revision += 1
+            position = max(0, min(main.player.duration(), int(data['position'])))
+            main.player.setPosition(position)
+            main.playback.checkpoint(position)
+        elif action == 'volume':
+            value = max(0, min(100, int(data['value'])))
+            if main.volume.value() == value:
+                main.set_volume(value)
+            else:
+                main.volume.setValue(value)
+        elif action == 'prefs':
+            self.save_preferences(data)
+        elif action == 'profile':
+            self.profile_key = str(ident)[:240]
+        elif action == 'vip':
+            self.change_vip(data)
+        elif action.startswith('album-'):
+            self.album_action(action, ident, data)
+        elif action == 'description':
+            main.show_soundcloud_description(main.store.get(ident))
+        elif action.startswith('lyrics-'):
+            self.lyrics_action(action, ident, data)
+        else:
+            raise ValueError('Действие недоступно.')
+
+    def retry_yandex(self, ident, mode):
+        main = self.main
+        row = main.store.get(ident) if isinstance(ident, str) else None
+        if not row or row['source'] != 'Яндекс Музыка' or row['status'] not in ('Ошибка Яндекса', 'Нужен вход Яндекс'):
+            raise ValueError('Выбери заявку Яндекс Музыки с ошибкой загрузки.')
+        if self.yandex_checking:
+            raise ValueError('Проверка входа Яндекса уже выполняется.')
+        if mode not in (*SESSION_BROWSERS, 'cookies'):
+            raise ValueError('Выбери источник входа Яндекса.')
+        main.yandex_auth.setCurrentIndex(main.yandex_auth.findData(mode))
+        settings = main.service_settings()
+        generation = main.yandex_session_generation
+        self.yandex_checking = ident
+
+        def finish(error=''):
+            self.yandex_checking = None
+            if error:
+                self.notify(error, 'error')
+            elif generation != main.yandex_session_generation:
+                self.notify('Источник входа изменился. Повтори проверку.')
+            else:
+                current = main.store.get(ident)
+                if current and current['status'] in ('Ошибка Яндекса', 'Нужен вход Яндекс'):
+                    main.retry_request(current)
+                    self.notify('Вход найден. Повторяем загрузку Яндекса.')
+            self.publish()
+
+        main.run_async(lambda: check_session(settings), lambda _: finish(), finish)
+
+    def save_rating(self, row, data):
+        scores, comment = data.get('scores'), str(data.get('comment', ''))
+        if not isinstance(scores, dict):
+            raise ValueError('Заполни включённые критерии.')
+        if data.get('mode') == 'beat':
+            prefs = self.main.cfg.get('web_preferences') or {}
+            if prefs.get('beat') is False:
+                raise ValueError('Оценка битов отключена в настройках.')
+            total = self.main.store.rate_beat(row['id'], scores, comment)
+        else:
+            total = self.main.store.rate_criteria(row['id'], scores, data.get('textEnabled', True), comment)
+        self.main.playback.forget_draft(row['id'])
+        self.main.flush_twitch_completions()
+        self.main.refresh()
+        self.main.load_rating()
+        self.main.log.appendPlainText(f"Сохранено: {row['viewer']} · {total}/66")
+        self.notify(f'Оценка сохранена · {total}/66')
+
+    def save_preferences(self, data):
+        previous = self.main.cfg.get('web_preferences') or {}
+        current = dict(previous)
+        for key, choices in [('theme', THEMES), ('motion', ('soft', 'static', 'off')), ('scene', SCENES)]:
+            if key in data:
+                if data[key] not in choices:
+                    raise ValueError('Значение настройки недоступно.')
+                current[key] = data[key]
+        for key in ('beat', *OPT_IN):
+            if key in data:
+                if type(data[key]) is not bool:
+                    raise ValueError('Значение настройки недоступно.')
+                current[key] = data[key]
+        self.main.cfg['web_preferences'] = current
+        save_config(APP, self.main.cfg)
+        self.main.playback.preferences_changed(previous)
+
+    def change_vip(self, data):
+        store = self.main.store
+        mode = data.get('mode')
+        if mode == 'nickname':
+            store.grant_vip(str(data.get('nickname', ''))[:100])
+        elif data.get('id') and mode in ('grant', 'remove', 'reset'):
+            store.set_vip(data['id'], mode != 'remove', reset=mode in ('grant', 'reset'))
+        else:
+            raise ValueError('Выбери зрителя.')
+        self.main.refresh()
+        self.notify('VIP обновлён')
+
+    def album_action(self, action, ident, data):
+        main = self.main
+        if action == 'album-import':
+            main.import_album(str(data.get('url', ''))[:4096])
+            return
+        if action == 'album-back':
+            self.album_id = None
+            main.albums_panel.album_id = None
+            return
+        row = main.store.album_request(ident) if isinstance(ident, str) else None
+        if not row:
+            raise ValueError('Альбом не найден.')
+        self.album_id = ident
+        if action == 'album-open':
+            main.review_album(ident)
+        elif action == 'album-play':
+            main.play_album_at(ident, max(0, int(data.get('index', 0))))
+        elif action == 'album-retry':
+            main.retry_album(ident)
+        elif action == 'album-folder':
+            folder = Path(row.get('album_folder') or '')
+            if folder.is_dir() and row.get('album_folder'):
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+        elif action == 'album-delete':
+            main.delete_album(ident)
+
+    def lyrics_action(self, action, ident, data):
+        row = self.main.store.get(ident) if isinstance(ident, str) else None
+        if not row:
+            raise ValueError('Запись не найдена.')
+        if action == 'lyrics-save':
+            value = str(data.get('text', '')).strip()
+            if len(value) > 100000:
+                raise ValueError('Текст длиннее 100 000 символов.')
+            self.main.store.update(ident, manual_lyrics=value or None)
+            if self.main.playing_track_id() == ident:
+                self.main.start_lyrics_lookup(self.main.store.get(ident))
+            self.notify('Текст сохранён' if value else 'Ручной текст удалён')
+            self.open_lyrics(self.main.store.get(ident))
+        elif action == 'lyrics-open':
+            self.open_lyrics(row)
+        elif action == 'lyrics-search':
+            if not self.lyrics or self.lyrics['id'] != ident:
+                self.open_lyrics(row)
+            self.search_lyrics(row, str(data.get('artist', ''))[:300],
+                               str(data.get('title', ''))[:300], force=True)
+        elif action == 'lyrics-verify':
+            self.verify_lyrics(row, data)
+        else:
+            raise ValueError('Действие недоступно.')
+
+    def open_lyrics(self, row):
+        artist, title = song_query(row)
+        text = row.get('manual_lyrics') or row.get('submitted_lyrics') or ''
+        records = []
+        if text:
+            records = [dict(artistName=artist, trackName=title, plainLyrics=text,
+                            source='Вручную' if row.get('manual_lyrics') else 'От зрителя')]
+        elif row.get('description_lyrics'):
+            records = [lyrics_record(row)]
+        elif row['id'] == self.main.playing_track_id():
+            records = self.main.lyrics_candidates or []
+        self.lyrics = {'id': row['id'], 'artist': artist, 'title': title or row['title'],
+                       'manual': row.get('manual_lyrics') or '',
+                       'records': lyrics_view(row, records, artist, title), 'error': '',
+                       'loading': False, 'generation': self.next_lyrics_revision()}
+        if not records and row.get('submitted_lyrics') is None and title:
+            self.search_lyrics(row, artist, title, force=False)
+
+    def next_lyrics_revision(self):
+        self.lyrics_revision += 1
+        return self.lyrics_revision
+
+    def search_lyrics(self, row, artist, title, force):
+        if not title.strip():
+            raise ValueError('Укажи название песни.')
+        generation = self.next_lyrics_revision()
+        self.lyrics = dict(self.lyrics, loading=True, generation=generation, error='')
+
+        def active():
+            return self.lyrics and self.lyrics['id'] == row['id'] and self.lyrics['generation'] == generation and not self.main.closing
+
+        def update(records=None, error=''):
+            if active():
+                self.lyrics = dict(self.lyrics, loading=False, error=error,
+                                   records=records if records is not None else self.lyrics['records'])
+                self.publish()
+
+        def lookup():
+            cancelled = lambda: not active()
+            soundcloud = row.get('source') == 'SoundCloud'
+            performer = artist or (recover_soundcloud_artist(self.main.store, row, cancelled) if soundcloud else '')
+            error = None
+            try:
+                result = self.main.lyrics_resolver.search(performer, title, row.get('duration', 0), row=row, force=force,
+                                                          cancelled=cancelled)
+            except LyricsError as exc:
+                error, result = exc, []
+            if soundcloud and not any(plain_text(record) or record.get('instrumental') for record in result):
+                fallback = soundcloud_lyrics(self.main.store, row, cancelled, force=force)
+                if fallback:
+                    result = [fallback, *result]
+            if not result and error:
+                raise error
+            return lyrics_view(row, result, performer, title)
+
+        self.main.run_async(lookup, update, lambda error: update(error=error))
+
+    def close_verification(self):
+        if self.verification:
+            self.verification.close()
+            self.verification = None
+
+    def verify_lyrics(self, row, data):
+        from web_verification import GeniusVerification, genius_profile
+
+        self.close_verification()
+        if self.genius_browser_profile is None:
+            self.genius_browser_profile = genius_profile(APP / 'runtime' / 'genius-browser', self)
+        artist, title = song_query(row)
+        query = (str(data.get('artist') or artist)[:300] + ' ' + str(data.get('title') or title)[:300]).strip()
+        url = str(data.get('url') or '')
+        try:
+            parts = urlsplit(url)
+            trusted = parts.scheme == 'https' and parts.netloc in ('genius.com', 'www.genius.com') and parts.path.endswith('-lyrics')
+        except ValueError:
+            trusted = False
+        if not trusted:
+            url = 'https://genius.com/search?' + urlencode({'q': query})
+        if not self.lyrics or self.lyrics['id'] != row['id']:
+            self.open_lyrics(row)
+
+        def receive(link, text):
+            if self.lyrics and self.lyrics['id'] == row['id']:
+                record = dict(artistName=artist, trackName=title, plainLyrics=text, source='Genius',
+                              sourceUrl=link, recommended=True)
+                self.lyrics = dict(self.lyrics, records=[record], loading=False, error='',
+                                   generation=self.next_lyrics_revision())
+                self.notify('Текст загружен с Genius')
+                self.publish()
+
+        window = GeniusVerification(url, receive, self.genius_browser_profile)
+        self.verification = window
+
+        def forget():
+            if self.verification is window:
+                self.verification = None
+
+        window.destroyed.connect(forget)
+        window.show()

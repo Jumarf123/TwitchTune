@@ -16,7 +16,7 @@ class BinaryUpdateSettings(QGroupBox):
         super().__init__('ОБНОВЛЕНИЯ ПРИЛОЖЕНИЯ')
         self.owner,self.data=owner,Path(data);self.manifest=None;self.busy=False;self.generation=0
         self.url=UPDATE_URL or str(owner.cfg.get('update_manifest_url') or '')
-        self.frozen=bool(getattr(sys,'frozen',False) and sys.platform=='win32')
+        self.frozen=bool(getattr(sys,'frozen',False) and sys.platform=='win32' and not getattr(owner,'web_runtime',False))
         layout=QVBoxLayout(self);layout.addWidget(QLabel('Установленная версия: '+VERSION))
         self.status=QLabel('');self.status.setWordWrap(True);self.status.setTextFormat(Qt.PlainText);layout.addWidget(self.status)
         self.channel=QLineEdit(self.url);self.channel.setPlaceholderText('HTTPS-адрес latest.json · задаёт автор программы')
@@ -24,7 +24,12 @@ class BinaryUpdateSettings(QGroupBox):
         buttons=QHBoxLayout();self.check_button=QPushButton('Проверить обновления');self.check_button.clicked.connect(lambda:self.check(False));buttons.addWidget(self.check_button)
         self.install_button=QPushButton('Скачать и обновить');self.install_button.setEnabled(False);self.install_button.clicked.connect(self.install);buttons.addWidget(self.install_button);layout.addLayout(buttons)
         self.progress_bar=QProgressBar();self.progress_bar.setRange(0,100);self.progress_bar.hide();layout.addWidget(self.progress_bar)
-        if not self.frozen:self.status.setText('Запущены исходники. Для них доступен маленький установщик; обновление EXE работает в готовой Windows-сборке.')
+        if getattr(owner, 'web_runtime', False):
+            self.status.setText('Обновления веб-версии устанавливаются новой сборкой TwitchTune Web.')
+            self.channel.hide()
+            self.check_button.hide()
+            self.install_button.hide()
+        elif not self.frozen:self.status.setText('Запущены исходники. Для них доступен маленький установщик; обновление EXE работает в готовой Windows-сборке.')
         elif not self.url:self.status.setText('Автор ещё не настроил канал обновлений.')
         else:self.status.setText('Можно проверить наличие новой версии.')
         result=self.data/'updates/last-result.json'

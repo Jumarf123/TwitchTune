@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PySide6.QtCore import QByteArray
 from PySide6.QtMultimedia import QAudioBuffer, QAudioFormat
 from PySide6.QtWidgets import QApplication
-from audio_visualizer import spectrum, AudioWaves, BANDS
+from audio_visualizer import spectrum, AudioWaves, BANDS, WINDOW_FRAMES
 
 
 class AudioVisualizerTests(unittest.TestCase):
@@ -59,4 +59,24 @@ class AudioVisualizerTests(unittest.TestCase):
         for _ in range(60): widget.tick()
         self.assertEqual(widget.levels, [0.] * BANDS)
         widget.reset()
+        widget.close(); widget.deleteLater(); app.processEvents()
+
+    def test_bass_and_treble_in_different_channels_survive_short_buffers(self):
+        app = QApplication.instance() or QApplication([])
+        widget = AudioWaves()
+        fmt = QAudioFormat()
+        fmt.setSampleRate(48000); fmt.setChannelCount(2); fmt.setSampleFormat(QAudioFormat.Float)
+        samples = array.array('f')
+        for i in range(WINDOW_FRAMES):
+            samples.extend((.4 * math.sin(2 * math.pi * 58 * i / 48000),
+                            .4 * math.sin(2 * math.pi * 12000 * i / 48000)))
+        widget.set_playing(True)
+        for start in range(0, len(samples), 1024):
+            widget.receive_buffer(QAudioBuffer(QByteArray(samples[start:start + 1024].tobytes()), fmt))
+            widget.tick()
+        self.assertGreater(max(widget.levels[:6]), .7)
+        self.assertGreater(max(widget.levels[-4:]), .7)
+        self.assertLess(max(widget.levels[10:18]), .12)
+        widget.reset()
+        self.assertFalse(widget.pcm)
         widget.close(); widget.deleteLater(); app.processEvents()

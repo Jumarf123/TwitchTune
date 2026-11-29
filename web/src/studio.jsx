@@ -1,0 +1,288 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AudioLines, BookOpen, CircleCheck, ExternalLink, FileText,
+  LoaderCircle, Music2, Pause, Play, RotateCcw, Share2, SkipBack, SkipForward, SlidersHorizontal, Volume2, X } from 'lucide-react';
+import { Artwork, Button, Empty, IconButton, Modal } from './ui';
+import { clock, draftFor, rating, totalScore, trackName } from './model';
+import { playbackAnchor, playbackPosition } from './playback-clock';
+import { SpectrumMeter } from './spectrum';
+
+function WaveBars({ peaks, className }) {
+  const path = useMemo(() => peaks.map((peak, index) => {
+    const half = 1.4 + peak * 12;
+    return `M${index * 3 + 1.5} ${15 - half}v${half * 2}`;
+  }).join(' '), [peaks]);
+  return <svg className={className} viewBox={`0 0 ${peaks.length * 3} 30`} preserveAspectRatio="none" aria-hidden="true">
+    <path d={path} fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+  </svg>;
+}
+
+function PlayerRange({ value, max, label, onCommit, tolerance = 0, peaks }) {
+  const [drag, setDrag] = useState(null);
+  const [pending, setPending] = useState(null);
+  useEffect(() => {
+    if (pending !== null && Math.abs(value - pending) <= tolerance) setPending(null);
+  }, [value, pending, tolerance]);
+  useEffect(() => {
+    if (pending === null) return;
+    const timeout = window.setTimeout(() => setPending(null), 2200);
+    return () => clearTimeout(timeout);
+  }, [pending]);
+  const shown = drag ?? pending ?? value;
+  function commit(next) {
+    setDrag(null);
+    if (next !== value && next !== pending) {
+      setPending(next);
+      onCommit(next);
+    }
+  }
+  const progress = Math.max(0, Math.min(100, shown * 100 / (max || 1))) + '%';
+  const input = <input className="player-range" type="range" aria-label={label} disabled={max <= 0}
+    min={0} max={Math.max(1, max)} value={Math.min(shown, max || 1)}
+    style={{ '--progress': progress }}
+    onChange={(event) => setDrag(Number(event.target.value))}
+    onPointerUp={(event) => commit(Number(event.currentTarget.value))}
+    onPointerCancel={() => setDrag(null)}
+    onKeyUp={(event) => {
+      if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) {
+        commit(Number(event.currentTarget.value));
+      }
+    }} onBlur={() => { if (drag !== null) commit(drag); }} />;
+  if (!peaks?.length) return input;
+  return <div className="waveform-seek" style={{ '--progress': progress }}>
+    <WaveBars peaks={peaks} className="waveform-track" />
+    <WaveBars peaks={peaks} className="waveform-played" />
+    <i className="waveform-playhead" aria-hidden="true" />
+    {input}
+  </div>;
+}
+
+function Timeline({ player, action }) {
+  const anchor = useRef(null);
+  const [position, setPosition] = useState(player.position);
+  const { duration, playing, position: measured, transportRevision } = player;
+  useEffect(() => {
+    const time = performance.now();
+    anchor.current = playbackAnchor(anchor.current, { duration, position: measured, playing, transportRevision }, time);
+    setPosition(Math.round(playbackPosition(anchor.current, time)));
+  }, [duration, measured, playing, transportRevision]);
+
+  useEffect(() => {
+    if (!playing) return;
+    let frame;
+    function tick(time) {
+      if (anchor.current) setPosition(Math.round(playbackPosition(anchor.current, time)));
+      frame = requestAnimationFrame(tick);
+    }
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [playing]);
+
+  return <div className="timeline">
+    <span>{clock(position / 1000)}</span>
+    <PlayerRange value={position} max={duration} tolerance={480}
+      peaks={player.waveform} label="Позиция воспроизведения"
+      onCommit={(next) => action('seek', { position: next })} />
+    <span>{clock(duration / 1000)}</span>
+  </div>;
+}
+
+export function Player({ state, action, showLyrics, spectrum, accent }) {
+  const { now, player, queue, albumIndex, currentId } = state;
+  const playing = player.playing;
+  const ready = queue.some((row) => row.playable && row.status === 'Готово');
+  return <section className="player panel" aria-label="Плеер">
+    <h2 className="sr-only">Плеер</h2>
+    <div className="player-record">
+      <Artwork row={now} className="player-art" />
+      <div className="record-name">
+        <span className={'dock-state ' + (playing ? 'live' : '')}>
+          {player.preparing ? 'Выравниваем громкость…' : playing ? 'Сейчас играет' :
+            player.restored ? 'Позиция восстановлена' : now ? 'На паузе' : 'Плеер'}
+        </span>
+        <strong title={now ? trackName(now) : ''}>{now ? trackName(now) : 'Ничего не играет'}</strong>
+        <span title={player.preparationError || undefined}>{player.preparationError ||
+          (now ? [now.artist, now.viewer && 'от ' + now.viewer].filter(Boolean).join(' · ') :
+            player.message || 'Выбери готовую запись в очереди')}</span>
+        {now?.album_position > 0 && <span>Трек в альбоме · {albumIndex + 1}</span>}
+      </div>
+      <SpectrumMeter spectrum={spectrum} tint={accent} />
+    </div>
+    <Timeline key={now?.id || 'idle'} player={player} action={action} />
+    <div className="transport">
+      <div className="transport-buttons">
+        <IconButton icon={SkipBack} label="Предыдущий трек" disabled={player.preparing || !now && !ready}
+          onClick={() => action('previous')} />
+        <IconButton icon={player.preparing ? X : playing ? Pause : Play}
+          label={player.preparing ? 'Отменить подготовку' : playing ? 'Пауза' : 'Воспроизвести'}
+          kind="primary" className="play-button" disabled={!player.preparing && !currentId && !ready && !state.selected?.playable}
+          onClick={() => action('toggle')} />
+        <IconButton icon={SkipForward} label="Пропустить и перейти дальше" disabled={player.preparing || !now && !ready}
+          onClick={() => action('next')} />
+      </div>
+    </div>
+    <div className="volume"><Volume2 size={16} aria-hidden="true" />
+      <PlayerRange value={player.volume} max={100} label="Громкость" onCommit={(value) => action('volume', { value })} />
+    </div>
+    {now && <div className="player-extra">
+      <Button icon={BookOpen} kind="secondary" onClick={() => showLyrics(now)} title={player.lyricsStatus}>
+        {player.lyricsLabel === 'Ищем текст…' ? 'Текст песни' : player.lyricsLabel === 'Текста нет' ? 'Добавить текст' : player.lyricsLabel}
+      </Button>
+      {now.source === 'SoundCloud' && <Button icon={FileText} kind="subtle" onClick={() => action('description', { id: now.id })}>
+        Описание
+      </Button>}
+    </div>}
+  </section>;
+}
+
+export function Review({ row, state, action, showLyrics, onShare, onClose }) {
+  const [draft, setDraft] = useState(() => state.preferences.recovery && state.drafts?.[row.id] || draftFor(row));
+  const edits = useRef(draft);
+  const [saved, setSaved] = useState(false);
+  const beatAvailable = state.preferences.beat && row?.source !== 'Альбом' && !row?.album_id;
+  const mode = beatAvailable ? draft.mode : 'track';
+  const criteria = state.criteria[mode];
+  const scores = draft[mode];
+  const total = totalScore(criteria, scores, mode === 'beat' || draft.textEnabled);
+  const archiveGrade = rating(row);
+  const set = (name, value) => {
+    setSaved(false);
+    const next = { ...edits.current, [name]: value };
+    edits.current = next;
+    setDraft(next);
+    if (state.preferences.recovery) action('draft', { id: row.id, draft: next });
+  };
+  function save(event) {
+    event.preventDefault();
+    if (total === null || !row) return;
+    action('rate', { id: row.id, mode, scores, textEnabled: draft.textEnabled, comment: draft.comment });
+    setSaved(true);
+  }
+  return <section className="panel review" aria-label="Оценка">
+    <div className="panel-bar"><h2><SlidersHorizontal /> Оценка</h2>
+      <div className="rating-header-actions">
+        <div className="review-total"><b>{total ?? '—'}</b><span> / 66</span></div>
+        {state.preferences.shareCards && archiveGrade &&
+          <IconButton icon={Share2} label="Поделиться оценкой" kind="subtle" onClick={() => onShare(row)} />}
+        <IconButton icon={X} label="Скрыть оценку" kind="subtle" onClick={onClose} />
+      </div>
+    </div>
+    {row ? <form className="review-form" onSubmit={save}>
+      <div className="review-target"><div><strong title={row.title}>{trackName(row)}</strong>
+        <span>{row.viewer}{archiveGrade && ' · Сохранено ' + archiveGrade}{row.review?.mode === 'beat' && ' · Бит'}</span></div>
+        {mode === 'track' && row.source !== 'Альбом' && row.id !== state.now?.id &&
+          <IconButton icon={BookOpen} label="Текст песни" onClick={() => showLyrics(row)} />}
+      </div>
+      {beatAvailable && <div className="segment" aria-label="Что оцениваем">
+        <Button icon={Music2} aria-pressed={mode === 'track'} onClick={() => set('mode', 'track')}>Трек</Button>
+        <Button icon={AudioLines} aria-pressed={mode === 'beat'} onClick={() => set('mode', 'beat')}>Бит</Button>
+      </div>}
+      {mode === 'track' && <label className="check-row"><input type="checkbox" checked={draft.textEnabled}
+        onChange={(event) => set('textEnabled', event.target.checked)} /> Оценивать текст</label>}
+      <div className="criteria">
+        {criteria.map(([key, title]) => {
+          const disabled = key === 'text' && !draft.textEnabled;
+          return <div className={'criterion ' + (disabled ? 'disabled' : '')} key={key}>
+            <span id={'criterion-' + key}>{title}</span>
+            <div role="group" aria-labelledby={'criterion-' + key} className="score-buttons">
+              {[1, 2, 3, 4, 5, 6].map((value) => <button type="button" key={value} disabled={disabled}
+                aria-label={title + ': ' + value} aria-pressed={scores[key] === value}
+                onClick={() => set(mode, { ...scores, [key]: value })}>{value}</button>)}
+            </div>
+          </div>;
+        })}
+      </div>
+      <label className="control-field comment"><span>Комментарий</span><textarea value={draft.comment}
+        onChange={(event) => set('comment', event.target.value)} rows={2} maxLength={2000}
+        placeholder="Что стоит отметить в этой записи" /></label>
+      <Button type="submit" kind="primary" className="save-score" icon={CircleCheck} disabled={total === null}>
+        {saved && row.rating === total ? 'Оценка сохранена' : 'Сохранить оценку'}
+      </Button>
+    </form> : <Empty icon={SlidersHorizontal} title="Выбери запись" body="Открой трек из очереди или истории, чтобы оценить его." />}
+  </section>;
+}
+
+function safeExternal(value) {
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) return parsed.href;
+  } catch { /* unavailable */ }
+  return '';
+}
+
+export function Lyrics({ row, data, action, onClose }) {
+  const [artist, setArtist] = useState(row.artist || '');
+  const [title, setTitle] = useState(trackName(row));
+  const [manual, setManual] = useState('');
+  const [edited, setEdited] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [fontSize, setFontSize] = useState(16);
+  const [refine, setRefine] = useState(false);
+  const [index, setIndex] = useState(null);
+  const view = data?.id === row.id ? data : null;
+  useEffect(() => {
+    if (view) {
+      setArtist(view.artist || '');
+      setTitle(view.title || trackName(row));
+    }
+  }, [view?.id]);
+  useEffect(() => {
+    if (view && !edited) setManual(view.manual);
+  }, [view?.manual, edited]);
+  useEffect(() => setIndex(null), [view?.records?.length, view?.generation]);
+  const records = view?.records || [];
+  const selection = index ?? records.findIndex((record) => record.recommended);
+  const result = records[selection];
+  const source = safeExternal(result?.sourceUrl);
+  const lookup = { id: row.id, artist, title };
+  return <Modal title="Текст песни" onClose={onClose} wide modeless>
+    <div className="lyrics-heading"><Artwork row={row} /><div><strong>{trackName(row)}</strong><p>{row.artist || row.viewer}</p></div></div>
+    {refine && <form className="lyrics-search" onSubmit={(event) => { event.preventDefault(); action('lyrics-search', lookup); }}>
+      <label className="control-field"><span>Исполнитель</span><input value={artist} onChange={(event) => setArtist(event.target.value)} /></label>
+      <label className="control-field"><span>Название</span><input required value={title} onChange={(event) => setTitle(event.target.value)} /></label>
+      <Button type="submit" kind="secondary" icon={view?.loading ? LoaderCircle : RotateCcw} disabled={view?.loading || !title.trim()}>
+        {view?.loading ? 'Поиск…' : 'Найти текст'}
+      </Button>
+    </form>}
+    <div className="control-row lyrics-actions">
+      <Button icon={RotateCcw} aria-expanded={refine} onClick={() => setRefine(!refine)}>Уточнить поиск</Button>
+      <Button icon={FileText} kind="secondary" onClick={() => setEditing(!editing)}>{editing ? 'Показать результат' : 'Вставить свой текст'}</Button>
+      <Button icon={ExternalLink} kind="subtle" onClick={() => action('lyrics-verify', {
+        ...lookup, url: result?.source === 'Genius' ? source : '',
+      })}>Открыть в Genius</Button>
+      {row.source === 'SoundCloud' && <Button icon={FileText} kind="subtle"
+        onClick={() => action('description', { id: row.id })}>Описание SoundCloud</Button>}
+      <div className="lyrics-size">
+        <Button aria-label="Уменьшить текст" disabled={fontSize <= 12} onClick={() => setFontSize(fontSize - 1)}>А−</Button>
+        <Button aria-label="Увеличить текст" disabled={fontSize >= 24} onClick={() => setFontSize(fontSize + 1)}>А+</Button>
+      </div>
+    </div>
+    {editing ? <form className="control-stack" onSubmit={(event) => {
+      event.preventDefault();
+      action('lyrics-save', { id: row.id, text: manual });
+      setEdited(false);
+      setEditing(false);
+    }}>
+      <label className="control-field"><span>Свой текст</span><textarea rows={10} maxLength={100000} value={manual}
+        onChange={(event) => { setManual(event.target.value); setEdited(true); }} /></label>
+      <div className="control-row"><Button type="submit" kind="primary">Сохранить текст</Button>
+        {view?.manual && <Button onClick={() => {
+          action('lyrics-save', { id: row.id, text: '' }); setManual(''); setEdited(false); setEditing(false);
+        }}>Удалить свой текст</Button>}</div>
+    </form> : <>
+      {(records.length > 1 || records.length === 1 && selection < 0) &&
+        <select aria-label="Версия текста" value={selection} onChange={(event) => setIndex(Number(event.target.value))}>
+          <option value={-1} disabled>Выбери подходящую запись</option>
+          {records.map((item, i) => <option key={i} value={i}>{[item.source, item.artistName, item.trackName,
+            item.albumName, item.duration ? clock(item.duration) : ''].filter(Boolean).join(' · ')}</option>)}
+        </select>}
+      {view?.error && result && <p role="status" className="control-text">{view.error}</p>}
+      {result ? <div className="lyrics-result"><div className="lyrics-source">{source
+        ? <a href={source} target="_blank" rel="noreferrer">{result.source} <ExternalLink size={13} /></a>
+        : <span>{result.source}</span>}{result.cachedCopy && <span>Сохранённая копия</span>}</div>
+        {result.descriptionFallback && <p className="control-text">Полное описание SoundCloud</p>}
+        <pre style={{ fontSize }} tabIndex={0} aria-label="Прокручиваемый текст песни">{result.instrumental ? 'Запись отмечена как инструментальная.' : result.plainLyrics}</pre></div>
+        : <Empty title={view?.loading || !view ? 'Ищем текст…' : records.length ? 'Найдены возможные совпадения' : 'Текст не найден'}
+          body={view?.error || (view?.loading ? '' : 'Уточни исполнителя и название или добавь текст вручную.')} icon={BookOpen} />}
+    </>}
+  </Modal>;
+}

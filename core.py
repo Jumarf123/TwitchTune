@@ -16,7 +16,7 @@ DOMAINS = {
     'SoundCloud': ('soundcloud.com', 'on.soundcloud.com', 'm.soundcloud.com', 'api-v2.soundcloud.com'),
     'Яндекс Музыка': ('music.yandex.ru', 'music.yandex.com', 'music.yandex.kz', 'music.yandex.by', 'music.yandex.uz'),
     'Spotify': ('open.spotify.com',),
-    'VK': ('vk.com', 'vk.ru', 'vkvideo.ru', 'm.vk.com', 'm.vk.ru'),
+    'VK': ('vk.com', 'vk.ru', 'vkvideo.ru', 'm.vk.com', 'm.vk.ru', 'music.vk.com', 'music.vk.ru'),
 }
 
 def telegram_delivery_note(text):
@@ -99,17 +99,25 @@ class QueueStore:
                                  'rating_scale': 'INTEGER DEFAULT 10', 'rating_details': "TEXT DEFAULT ''",
                                  'comment': "TEXT DEFAULT ''", 'telegram_code': "TEXT DEFAULT ''",
                                  'created_at': 'REAL DEFAULT 0', 'finished_at': 'REAL DEFAULT 0',
+                                 'rated_at': 'REAL DEFAULT 0', 'listened_at': 'REAL DEFAULT 0',
+                                 'audio_hash': "TEXT DEFAULT ''",
+                                 'recording_hash': "TEXT DEFAULT ''", 'recording_url': "TEXT DEFAULT ''",
                                  'artist': "TEXT DEFAULT ''", 'track': "TEXT DEFAULT ''",
                                  'duration': 'REAL DEFAULT 0', 'max_duration': f'INTEGER DEFAULT {MAX_TRACK_SECONDS}',
                                  'reward_id': "TEXT DEFAULT ''", 'reward_title': "TEXT DEFAULT ''", 'cover_url': "TEXT DEFAULT ''",
                                  'cover_path': "TEXT DEFAULT ''", 'description_lyrics': "TEXT DEFAULT ''",
-                                 'submitted_lyrics': 'TEXT', 'description_checked': 'INTEGER DEFAULT 0', 'soundcloud_description': "TEXT DEFAULT ''", 'vip_priority': 'INTEGER DEFAULT 0',
+                                 'submitted_lyrics': 'TEXT', 'manual_lyrics': 'TEXT', 'description_checked': 'INTEGER DEFAULT 0', 'soundcloud_description': "TEXT DEFAULT ''", 'vip_priority': 'INTEGER DEFAULT 0',
                                  'reward_priority': 'INTEGER DEFAULT 0',
                                  'donation_priority': 'INTEGER DEFAULT 0', 'donation_provider': "TEXT DEFAULT ''",
                                  'donation_amount': "TEXT DEFAULT ''", 'donation_currency': "TEXT DEFAULT ''",
                                  'donation_time': 'REAL DEFAULT 0'}.items():
             if name not in columns:
                 self.db.execute(f'ALTER TABLE queue ADD COLUMN {name} {definition}')
+        if 'rated_at' not in columns:
+            self.db.execute('UPDATE queue SET rated_at=finished_at WHERE rating IS NOT NULL AND finished_at>0')
+        if 'listened_at' not in columns:
+            self.db.execute('''UPDATE queue SET listened_at=MAX(finished_at, created_at, 1)
+                WHERE status='Прослушано' OR (status='Ждёт оценки' AND completion_status='Прослушано')''')
         self.db.execute('''CREATE TABLE IF NOT EXISTS viewers (
             viewer_key TEXT PRIMARY KEY, nickname TEXT NOT NULL)''')
         viewer_columns = {r['name'] for r in self.db.execute('PRAGMA table_info(viewers)')}
@@ -214,9 +222,10 @@ class QueueStore:
             self.db.execute('INSERT INTO queue(id,redemption,url,source,viewer,title,status,position,viewer_key,telegram_code,created_at,max_duration,reward_title) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
                             (ident, redemption, url, source, viewer, title, status, pos, key, tg_code or '', time.time(), max_duration, str(reward_title)[:300]))
             if local:
-                self.db.execute('UPDATE queue SET title=?, artist=?, track=?, duration=?, path=?, cover_path=?, status=? WHERE id=?',
+                self.db.execute('UPDATE queue SET title=?, artist=?, track=?, duration=?, path=?, cover_path=?, status=?, audio_hash=?, recording_hash=? WHERE id=?',
                     (local['title'], local.get('artist', ''), local.get('track', ''), local['duration'],
-                     local['path'], local.get('cover_path', ''), 'Готово', ident))
+                     local['path'], local.get('cover_path', ''), 'Готово', local.get('audio_hash', ''),
+                     local.get('recording_hash', ''), ident))
             reward_priority = bool(reward_priority and reward_id and redemption and not donation)
             self.db.execute('UPDATE queue SET reward_id=?, reward_priority=? WHERE id=?',
                             (str(reward_id or ''), reward_priority, ident))
@@ -303,6 +312,23 @@ class QueueStore:
             r = self.db.execute('SELECT * FROM queue WHERE id=?', (ident,)).fetchone()
             return dict(r) if r else None
 
+    def listened_recordings(self):
+        with self.lock:
+            return [dict(r) for r in self.db.execute("""SELECT id, source, url, audio_hash, recording_hash, recording_url
+                FROM queue WHERE listened_at>0 OR status='Прослушано'
+                    OR (status='Ждёт оценки' AND completion_status='Прослушано')""")]
+
+    def backfill_recording_hashes(self, read_hash):
+        with self.lock:
+            rows = self.db.execute("""SELECT id, path FROM queue
+                WHERE COALESCE(recording_hash, '')='' AND lower(path) LIKE '%.mp3'
+                    AND (source='MP3' OR listened_at>0 OR status='Прослушано'
+                        OR (status='Ждёт оценки' AND completion_status='Прослушано'))""").fetchall()
+        updates = [(value, row['id'], row['path']) for row in rows if (value := read_hash(row['path']))]
+        with self.lock, self.db:
+            self.db.executemany("""UPDATE queue SET recording_hash=?
+                WHERE id=? AND path=? AND COALESCE(recording_hash, '')=''""", updates)
+
     def queue_positions(self, nickname):
         nickname = nickname.casefold()
         positions, waiting, playing, awaiting_rating = [], 0, False, False
@@ -354,7 +380,7 @@ class QueueStore:
                 self.db.execute('DELETE FROM lyrics_cache WHERE cache_key NOT IN (SELECT cache_key FROM lyrics_cache ORDER BY updated DESC LIMIT 500)')
 
     def update(self, ident, **values):
-        allowed = {'title', 'status', 'path', 'error', 'replacement', 'position', 'artist', 'track', 'duration', 'cover_url', 'cover_path', 'description_lyrics', 'description_checked','soundcloud_description'}
+        allowed = {'title', 'status', 'path', 'error', 'replacement', 'position', 'artist', 'track', 'duration', 'cover_url', 'cover_path', 'description_lyrics', 'description_checked','soundcloud_description','manual_lyrics', 'recording_hash', 'recording_url'}
         if not values or not set(values) <= allowed:
             raise ValueError('Invalid queue update')
         with self.lock:
@@ -457,7 +483,7 @@ class QueueStore:
                 raise ValueError('Заявка не найдена.')
             if row['album_position']>0:
                 raise ValueError('Оценивается альбом целиком, а не отдельный трек.')
-            self.db.execute("UPDATE queue SET rating=?, comment=?, rating_scale=10, rating_details='' WHERE id=?", (rating, comment.strip(), ident))
+            self.db.execute("UPDATE queue SET rating=?, comment=?, rating_scale=10, rating_details='', rated_at=CASE WHEN rated_at>0 THEN rated_at WHEN finished_at>0 THEN finished_at ELSE ? END WHERE id=?", (rating, comment.strip(), time.time(), ident))
             self._archive_rated(ident)
             self.db.commit()
 
@@ -476,10 +502,29 @@ class QueueStore:
                 raise ValueError('Заявка не найдена.')
             if row['album_position']>0:
                 raise ValueError('Оценивается альбом целиком, а не отдельный трек.')
-            self.db.execute('UPDATE queue SET rating=?, rating_scale=66, rating_details=?, comment=? WHERE id=?',
-                            (total, payload, comment.strip(), ident))
+            self.db.execute('''UPDATE queue SET rating=?, rating_scale=66, rating_details=?, comment=?,
+                            rated_at=CASE WHEN rated_at>0 THEN rated_at WHEN finished_at>0 THEN finished_at ELSE ? END
+                            WHERE id=?''', (total, payload, comment.strip(), time.time(), ident))
             self._archive_rated(ident)
             self.db.commit()
+        return total
+
+    def rate_beat(self, ident, scores, comment=''):
+        from ratings import BEAT_CRITERIA, calculate_beat
+
+        total = calculate_beat(scores)
+        if len(comment) > 2000:
+            raise ValueError('Комментарий: максимум 2000 символов.')
+        payload = json.dumps({'version': 2, 'mode': 'beat',
+                              'scores': {key: scores[key] for key, _ in BEAT_CRITERIA}})
+        with self.lock, self.db:
+            row = self.get(ident)
+            if not row or row['album_id']:
+                raise ValueError('Оценка бита доступна для отдельной записи.')
+            self.db.execute('''UPDATE queue SET rating=?, rating_scale=66, rating_details=?, comment=?,
+                            rated_at=CASE WHEN rated_at>0 THEN rated_at WHEN finished_at>0 THEN finished_at ELSE ? END
+                            WHERE id=?''', (total, payload, comment.strip(), time.time(), ident))
+            self._archive_rated(ident)
         return total
 
     def finish(self, ident, status='Прослушано'):
@@ -488,11 +533,18 @@ class QueueStore:
         with self.lock:
             row = self.get(ident)
             if row:
-                self.db.execute('UPDATE queue SET completion_status=? WHERE id=?', (status, ident))
+                self.db.execute('''UPDATE queue SET completion_status=?,
+                                listened_at=CASE WHEN ?='Прослушано' AND listened_at=0 THEN ? ELSE listened_at END
+                                WHERE id=?''', (status, status, time.time(), ident))
                 self.update(ident, status=status if row['rating'] is not None else 'Ждёт оценки')
 
     def _archive_rated(self, ident):
         self.db.execute("UPDATE queue SET status=completion_status, finished_at=? WHERE id=? AND status='Ждёт оценки'", (time.time(), ident))
+
+    def mark_album_track_listened(self, ident):
+        with self.lock, self.db:
+            self.db.execute('UPDATE queue SET listened_at=? WHERE id=? AND album_position>0 AND listened_at=0',
+                            (time.time(), ident))
 
     def albums(self):
         with self.lock:

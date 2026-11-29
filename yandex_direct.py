@@ -1,15 +1,19 @@
 """Direct Yandex downloads using the user's own authorized browser session."""
-from copy import copy
 from pathlib import Path
 from mutagen import File as AudioFile
 from yt_dlp.cookies import extract_cookies_from_browser, YoutubeDLCookieJar, YDLLogger
 from yt_dlp.utils import ExtractorError
 from yt_dlp_plugins.extractor.yandex_music_v2 import YandexMusicTrackIE
 from source_metadata import yandex_reference
-from browser_session import firefox_yandex_cookies, session_read_error
+from music_sessions import scoped_session
+from browser_session import SESSION_BROWSERS, browser_cookie_source, firefox_yandex_cookies, session_read_error
 
 
 class YandexAccessError(RuntimeError):
+    pass
+
+
+class YandexSessionRequired(YandexAccessError):
     pass
 
 
@@ -27,11 +31,11 @@ class FullYandexTrackIE(YandexMusicTrackIE):
         super()._warn_if_preview_served(track_id, meta, download_info)
 
 
-def attach_session(ydl, settings):
+def attach_session(ydl, settings, *, refresh=False):
     mode = settings.get('yandex_auth', '')
-    if mode not in ('firefox', 'chrome', 'edge', 'cookies'):
-        raise YandexAccessError('Открой «Настройки → Яндекс Музыка» и выбери источник входа. Для полных записей нужен аккаунт с доступом к ним.')
-    try:
+    if mode not in (*SESSION_BROWSERS, 'cookies'):
+        raise YandexSessionRequired('Выбери браузер, в котором выполнен вход в Яндекс Музыку. Для полной записи нужен доступ к песне.')
+    def read():
         if mode == 'cookies':
             path = Path(settings.get('yandex_cookie_file', ''))
             if not path.is_file():
@@ -42,21 +46,28 @@ def attach_session(ydl, settings):
             profiles = settings.get('yandex_profiles') or {}
             profile = profiles.get(mode, '') if isinstance(profiles, dict) else ''
             try:
+                browser, profile = browser_cookie_source(mode, profile)
                 kwargs = dict(logger=YDLLogger(ydl))
                 if profile:
                     kwargs['profile'] = profile
-                jar = extract_cookies_from_browser(mode, **kwargs)
+                jar = extract_cookies_from_browser(browser, **kwargs)
             except Exception:
                 if mode != 'firefox':
                     raise
                 jar = firefox_yandex_cookies(profile)
-        allowed = []
-        for cookie in jar:
-            domain = cookie.domain.lstrip('.').lower()
-            if (domain == 'yandex.ru' or domain.endswith('.yandex.ru')) and not cookie.is_expired():
-                allowed.append(copy(cookie))
-        if not any(cookie.name == 'Session_id' for cookie in allowed):
-            raise YandexAccessError('Вход Яндекса не найден или истёк. Открой music.yandex.ru в выбранном браузере, войди в аккаунт и повтори загрузку.')
+        return jar
+
+    def yandex_domain(domain):
+        scoped = domain.lstrip('.').lower()
+        return scoped == 'yandex.ru' or scoped.endswith('.yandex.ru')
+
+    def authenticated(cookies):
+        return any(cookie.name == 'Session_id' and cookie.value for cookie in cookies)
+
+    try:
+        allowed = scoped_session(settings, 'yandex', read, yandex_domain, authenticated, refresh=refresh)
+        if not allowed:
+            raise YandexSessionRequired('Вход Яндекса не найден или истёк. Открой music.yandex.ru в выбранном браузере, войди в аккаунт и повтори загрузку.')
         # Do not retain/export the browser's unrelated cookies or rewrite its file.
         for cookie in allowed:
             ydl.cookiejar.set_cookie(cookie)
@@ -75,7 +86,7 @@ def check_session(settings):
         def warning(self,*_): pass
         def error(self,*_): pass
     with YoutubeDL({'quiet':True,'no_warnings':True,'logger':Silent()}, auto_init=False) as ydl:
-        attach_session(ydl,settings)
+        attach_session(ydl,settings,refresh=True)
     return 'Сессия Яндекса найдена. Доступ к песне и подписка проверятся при загрузке.'
 
 

@@ -12,3 +12,5 @@ cookies*.txt
 *.log
 tracks/
 Альбомы/
+/web/node_modules/
+/desktop/node_modules/

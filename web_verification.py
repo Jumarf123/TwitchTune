@@ -1,0 +1,180 @@
+"""Let the operator complete Genius verification in an isolated browser session."""
+from base64 import b64decode, b64encode
+import time
+from urllib.parse import urlsplit
+
+from PySide6.QtCore import QDateTime, QObject, Qt, QTimer, QUrl
+from PySide6.QtNetwork import QNetworkCookie
+from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
+from PySide6.QtWebEngineWidgets import QWebEngineView
+from PySide6.QtWidgets import QLabel, QMainWindow, QVBoxLayout, QWidget
+from music_sessions import MAX_AGE, read_protected, write_protected
+
+
+def genius_page(url):
+    parts = urlsplit(url)
+    return parts.scheme == 'https' and parts.netloc in ('genius.com', 'www.genius.com')
+
+
+class GeniusPage(QWebEnginePage):
+    def acceptNavigationRequest(self, url, kind, main_frame):
+        return not main_frame or url.toString() == 'about:blank' or genius_page(url.toString())
+
+
+class GeniusCookieMirror(QObject):
+    """Retain session cookies even when Chromium drops them during shutdown."""
+    def __init__(self, profile, directory):
+        super().__init__(profile)
+        self.store = profile.cookieStore()
+        self.path = directory / 'genius.dpapi'
+        self.cookies = self.read()
+        self.pending = set(self.cookies)
+        self.callbacks = []
+        self.restoring = False
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.setInterval(240)
+        self.timer.timeout.connect(self.flush)
+        self.store.cookieAdded.connect(self.add)
+        self.store.cookieRemoved.connect(self.remove)
+
+    @staticmethod
+    def key(cookie):
+        domain = cookie.domain().lower().lstrip('.')
+        if domain in ('genius.com', 'www.genius.com'):
+            expires = cookie.expirationDate()
+            if not expires.isValid() or expires > QDateTime.currentDateTimeUtc():
+                return domain, cookie.path(), bytes(cookie.name())
+        return None
+
+    def read(self):
+        try:
+            data = read_protected(self.path)
+            if not 0 <= time.time() - data['saved'] < MAX_AGE:
+                return {}
+            cookies = {}
+            for item in data['cookies']:
+                for cookie in QNetworkCookie.parseCookies(b64decode(item, validate=True)):
+                    if key := self.key(cookie):
+                        cookies[key] = cookie
+            return cookies
+        except (OSError, ValueError, TypeError, KeyError):
+            return {}
+
+    def add(self, cookie):
+        if key := self.key(cookie):
+            self.cookies[key] = QNetworkCookie(cookie)
+            self.timer.start()
+            self.pending.discard(key)
+            if self.restoring and not self.pending:
+                self.restored()
+
+    def remove(self, cookie):
+        key = cookie.domain().lower().lstrip('.'), cookie.path(), bytes(cookie.name())
+        if key in self.cookies:
+            del self.cookies[key]
+            self.timer.start()
+
+    def flush(self):
+        if not self.timer.isActive() and not self.cookies and not self.path.is_file():
+            return
+        self.timer.stop()
+        try:
+            if self.cookies:
+                records = [b64encode(bytes(cookie.toRawForm())).decode('ascii') for cookie in self.cookies.values()
+                           if self.key(cookie)]
+                write_protected(self.path, {'saved': time.time(), 'cookies': records})
+            else:
+                self.path.unlink(missing_ok=True)
+        except (OSError, TypeError, ValueError):
+            pass
+
+    def restore(self, callback):
+        if not self.pending:
+            callback()
+            return
+        self.callbacks.append(callback)
+        if self.restoring:
+            return
+        self.restoring = True
+        for key in tuple(self.pending):
+            self.store.setCookie(self.cookies[key], QUrl('https://' + key[0] + '/'))
+        QTimer.singleShot(850, self.restored)
+
+    def restored(self):
+        self.restoring = False
+        self.pending.clear()
+        callbacks, self.callbacks = self.callbacks, []
+        for callback in callbacks:
+            callback()
+
+
+def genius_profile(directory, parent=None):
+    profile = QWebEngineProfile('TwitchTuneGenius', parent)
+    profile.setPersistentStoragePath(str(directory / 'storage'))
+    profile.setCachePath(str(directory / 'cache'))
+    profile.setPersistentCookiesPolicy(QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies)
+    profile.session_mirror = GeniusCookieMirror(profile, directory)
+    return profile
+
+
+class GeniusVerification(QMainWindow):
+    def __init__(self, url, receive, profile):
+        super().__init__()
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.receive = receive
+        self.reading = False
+        self.closed = False
+        self.mirror = profile.session_mirror
+        self.setWindowTitle('TwitchTune · Genius')
+        self.resize(980, 760)
+        self.view = QWebEngineView(self)
+        self.page = GeniusPage(profile, self.view)
+        self.view.setPage(self.page)
+        body = QWidget(self)
+        layout = QVBoxLayout(body)
+        hint = QLabel('Открой нужную песню. Если Genius запросит проверку, пройди её здесь. Сессия сохранится для следующих открытий.')
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        layout.addWidget(self.view, 1)
+        self.setCentralWidget(body)
+        self.timer = QTimer(self)
+        self.timer.setInterval(1100)
+        self.timer.timeout.connect(self.read)
+        def open_song():
+            if not self.closed:
+                self.view.load(QUrl(url))
+
+        if self.mirror.pending:
+            def warmed(_ok):
+                self.view.loadFinished.disconnect(warmed)
+                self.mirror.restore(open_song)
+
+            self.view.loadFinished.connect(warmed)
+            self.view.load(QUrl('about:blank'))
+        else:
+            open_song()
+        self.timer.start()
+
+    def read(self):
+        url = self.view.url().toString()
+        if self.reading or not genius_page(url) or not urlsplit(url).path.endswith('-lyrics'):
+            return
+        self.reading = True
+        self.page.runJavaScript(
+            """Array.from(document.querySelectorAll('[data-lyrics-container="true"]'))
+                    .map(node => node.innerText.trim()).filter(Boolean).join('\\n\\n').slice(0, 100000)""",
+            lambda value: self.finish_read(url, value))
+
+    def finish_read(self, url, value):
+        self.reading = False
+        if self.isVisible() and url == self.view.url().toString() and isinstance(value, str) and value.strip():
+            self.receive(url, value.strip())
+            self.close()
+
+    def closeEvent(self, event):
+        self.closed = True
+        self.timer.stop()
+        self.mirror.flush()
+        self.view.stop()
+        super().closeEvent(event)

@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 import requests
 from mutagen.mp3 import MP3
+from recording_identity import mp3_recording_hash
 
 MAX_BYTES = 20 * 1024 * 1024
 MAX_SECONDS = 15 * 60
@@ -386,7 +387,8 @@ class TelegramClient:
                 self.inbox.set_file(file['code'], status='Пропущено')
                 return
             partial.replace(target)
-            if self.inbox.store.update_download(row['id'], status='Готово', path=str(target), error=''):
+            if self.inbox.store.update_download(row['id'], status='Готово', path=str(target), error='',
+                                                recording_hash=mp3_recording_hash(target)):
                 self.inbox.set_file(file['code'], status='Готово')
             else:
                 self.inbox.set_file(file['code'], status='Пропущено')

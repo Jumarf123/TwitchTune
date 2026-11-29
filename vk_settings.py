@@ -2,6 +2,8 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QGroupBox,QVBoxLayout,QHBoxLayout,QLabel,QComboBox,QLineEdit,QPushButton,QWidget,QFileDialog
 from core import save_config
+from music_sessions import clear_snapshot
+from browser_session import SESSION_BROWSERS
 from vk_session import check_vk_session
 
 
@@ -14,7 +16,7 @@ class VKSettings(QGroupBox):
         hint=QLabel('Войди на vk.ru в браузере, в котором воспроизводится нужная песня. Здесь подключается этот вход; пароль в TwitchTune вводить не нужно.')
         hint.setWordWrap(True);layout.addWidget(hint)
         self.source=QComboBox()
-        for caption,value in [('Без подключения',''),('Firefox','firefox'),('Chrome','chrome'),('Edge','edge'),('Файл cookies.txt','cookies')]:self.source.addItem(caption,value)
+        for caption,value in [('Без подключения', ''), *((title, key) for key, title in SESSION_BROWSERS.items()), ('Файл cookies.txt', 'cookies')]:self.source.addItem(caption,value)
         self.source.setCurrentIndex(max(0,self.source.findData(owner.cfg.get('vk_auth',''))))
         layout.addWidget(self.source)
         self.profile_row=QWidget();profile=QHBoxLayout(self.profile_row);profile.setContentsMargins(0,0,0,0)
@@ -45,18 +47,20 @@ class VKSettings(QGroupBox):
         self.generation+=1
     def refresh_fields(self):
         mode=self.source.currentData()
-        self.profile_row.setVisible(mode in ('firefox','chrome','edge'))
+        self.profile_row.setVisible(mode in SESSION_BROWSERS)
         self.cookie_row.setVisible(mode=='cookies')
         profiles=self.owner.cfg.get('vk_profiles') or {}
         self.profile.setText(profiles.get(mode,'') if isinstance(profiles,dict) else '')
         self.check.setEnabled(bool(mode))
     def source_changed(self,*_):
+        clear_snapshot(self.owner.service_settings(), 'vk')
         self.owner.cfg['vk_auth']=self.source.currentData();self.persist();self.refresh_fields()
         self.info.setText('Источник входа сохранён. Нажми «Проверить вход».')
     def choose_profile(self):
         path=QFileDialog.getExistingDirectory(self,'Папка профиля с входом VK',self.profile.text())
         if path:self.set_profile(path)
     def set_profile(self,path):
+        clear_snapshot(self.owner.service_settings(), 'vk')
         profiles=self.owner.cfg.get('vk_profiles')
         if not isinstance(profiles,dict):profiles={}
         profiles[self.source.currentData()]=path
@@ -65,9 +69,11 @@ class VKSettings(QGroupBox):
     def choose_cookies(self):
         path,_=QFileDialog.getOpenFileName(self,'Файл сессии VK','','Cookies (*.txt);;Все файлы (*)')
         if path:
+            clear_snapshot(self.owner.service_settings(), 'vk')
             self.owner.cfg['vk_cookie_file']=path;self.cookie_file.setText(path);self.persist()
             self.info.setText('Файл выбран. Нажми «Проверить вход».')
     def disconnect(self):
+        clear_snapshot(self.owner.service_settings(), 'vk')
         self.source.setCurrentIndex(0)
         self.owner.cfg['vk_auth']=''
         self.owner.cfg.pop('vk_cookie_file',None);self.cookie_file.clear();self.persist()
@@ -75,7 +81,7 @@ class VKSettings(QGroupBox):
     def check_session(self):
         if not self.source.currentData():return
         generation=self.generation
-        settings=dict(self.owner.cfg)
+        settings=self.owner.service_settings()
         profiles=settings.get('vk_profiles')
         settings['vk_profiles']=dict(profiles) if isinstance(profiles,dict) else {}
         self.check.setEnabled(False);self.info.setText('Проверяю вход VK…')

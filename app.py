@@ -41,6 +41,8 @@ from track_files import remove_track_files, track_folder
 from reward_settings import RewardDialog, guess_limit, limit_text, title_limit
 from order_notifications import OrderNotifications
 from settings_wheel import SettingsWheelGuard
+from browser_session import SESSION_BROWSERS
+from music_sessions import clear_snapshot
 from yandex_direct import check_session
 from vk_settings import VKSettings
 
@@ -221,7 +223,7 @@ class Main(QMainWindow):
         self.current = None
         self.review_id = None
         self.lyrics_client = LyricsClient()
-        self.lyrics_resolver = LyricsResolver(self.lyrics_client, settings=lambda: dict(self.cfg),store=self.store)
+        self.lyrics_resolver = LyricsResolver(self.lyrics_client, settings=self.service_settings,store=self.store)
         self.lyrics_generation = 0
         self.lyrics_candidates = None
         self.lyrics_window = None
@@ -272,7 +274,7 @@ class Main(QMainWindow):
         self.player.sourceChanged.connect(self.audio_waves.reset)
         self.player.positionChanged.connect(self.check_visualizer_seek)
         self.apply_theme(self.theme_key, persist=False)
-        self.down = Downloader(self.store, APP / 'tracks', self.incoming.emit, settings=lambda: dict(self.cfg))
+        self.down = Downloader(self.store, APP / 'tracks', self.incoming.emit, settings=self.service_settings)
         self.refresh()
         for row in self.store.rows('all'):
             if row['status'] == 'Ожидает загрузки' and row['source'] != 'Telegram':
@@ -281,6 +283,13 @@ class Main(QMainWindow):
         self.telegram_if_ready()
         self.start_private_bot_if_ready()
         self.donation_settings.autostart()
+
+    def service_settings(self):
+        settings = dict(self.cfg, _local_auth_directory=str(APP / 'runtime' / 'sessions'))
+        for key in ('vk_profiles', 'yandex_profiles'):
+            if isinstance(settings.get(key), dict):
+                settings[key] = dict(settings[key])
+        return settings
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -641,7 +650,7 @@ class Main(QMainWindow):
         content.addWidget(self.binary_updates)
         self.order_notifications = OrderNotifications(self, APP)
         content.addWidget(self.order_notifications)
-        appearance = QGroupBox('ОФОРМЛЕНИЕ ИНТЕРФЕЙСА')
+        appearance = self.desktop_appearance = QGroupBox('ОФОРМЛЕНИЕ ИНТЕРФЕЙСА')
         appearance_layout = QFormLayout(appearance)
         self.interface_style_picker = QComboBox()
         self.interface_style_picker.setAccessibleName('Стиль интерфейса')
@@ -749,13 +758,13 @@ class Main(QMainWindow):
             self.exit_application()
 
     def build_yandex_settings(self, layout):
-        box = QGroupBox('ЯНДЕКС МУЗЫКА / ПРЯМАЯ ЗАГРУЗКА')
+        box = self.yandex_settings_box = QGroupBox('ЯНДЕКС МУЗЫКА / ПРЯМАЯ ЗАГРУЗКА')
         form = QVBoxLayout(box)
         help_text = QLabel('Для полных треков нужен ваш вход Яндекса с подпиской и доступом к песне. Открой music.yandex.ru и войди в выбранном браузере.')
         help_text.setWordWrap(True)
         form.addWidget(help_text)
         self.yandex_auth = QComboBox()
-        for title, value in [('Выбери источник входа', ''), ('Firefox', 'firefox'), ('Chrome', 'chrome'), ('Edge', 'edge'), ('Файл cookies.txt', 'cookies')]:
+        for title, value in [('Выбери источник входа', ''), *((title, key) for key, title in SESSION_BROWSERS.items()), ('Файл cookies.txt', 'cookies')]:
             self.yandex_auth.addItem(title, value)
         index = self.yandex_auth.findData(self.cfg.get('yandex_auth', ''))
         self.yandex_auth.setCurrentIndex(max(0, index))
@@ -774,7 +783,7 @@ class Main(QMainWindow):
         self.button('Папка профиля',self.choose_yandex_profile,profile_line)
         self.button('Авто',lambda:self.set_yandex_profile(''),profile_line)
         form.addWidget(self.yandex_profile_row)
-        self.yandex_profile_row.setVisible(self.yandex_auth.currentData() in ('firefox','chrome','edge'))
+        self.yandex_profile_row.setVisible(self.yandex_auth.currentData() in SESSION_BROWSERS)
         self.yandex_cookie_row = QWidget()
         row = QHBoxLayout(self.yandex_cookie_row)
         row.setContentsMargins(0, 0, 0, 0)
@@ -803,9 +812,10 @@ class Main(QMainWindow):
         layout.addWidget(box)
 
     def save_yandex_source(self, *_):
+        clear_snapshot(self.service_settings(), 'yandex')
         self.cfg['yandex_auth'] = self.yandex_auth.currentData()
         self.yandex_cookie_row.setVisible(self.yandex_auth.currentData() == 'cookies')
-        self.yandex_profile_row.setVisible(self.yandex_auth.currentData() in ('firefox','chrome','edge'))
+        self.yandex_profile_row.setVisible(self.yandex_auth.currentData() in SESSION_BROWSERS)
         profiles=self.cfg.get('yandex_profiles') or {}
         self.yandex_profile_path.setText(profiles.get(self.yandex_auth.currentData(),'') if isinstance(profiles,dict) else '')
         self.yandex_session_generation += 1
@@ -821,6 +831,7 @@ class Main(QMainWindow):
     def set_yandex_profile(self,path):
         profiles=self.cfg.get('yandex_profiles')
         if not isinstance(profiles,dict):profiles={}
+        clear_snapshot(self.service_settings(), 'yandex')
         profiles[self.yandex_auth.currentData()]=path
         self.cfg['yandex_profiles']=profiles
         self.yandex_profile_path.setText(path)
@@ -831,7 +842,7 @@ class Main(QMainWindow):
     def check_yandex_session(self):
         if not self.yandex_auth.currentData():return
         generation=self.yandex_session_generation
-        settings=dict(self.cfg)
+        settings=self.service_settings()
         profiles=self.cfg.get('yandex_profiles')
         settings['yandex_profiles']=dict(profiles) if isinstance(profiles,dict) else {}
         self.yandex_check_button.setEnabled(False)
@@ -846,6 +857,7 @@ class Main(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(self, 'Файл сессии Яндекс Музыки', '', 'Cookies (*.txt);;Все файлы (*)')
         if path:
             self.yandex_cookie_path.setText(path)
+            clear_snapshot(self.service_settings(), 'yandex')
             self.cfg['yandex_cookie_file'] = path
             self.yandex_session_generation += 1
             self.yandex_session_info.setText('Файл сохранён. Нажми «Проверить вход».')
@@ -1047,6 +1059,13 @@ class Main(QMainWindow):
         self.description_button.setVisible(row.get('source') == 'SoundCloud')
         self.lyrics_button.setText('Ищем текст…')
         self.lyrics_button.setEnabled(False)
+        if row.get('manual_lyrics'):
+            self.lyrics_candidates = [dict(artistName=artist, trackName=title or row['title'],
+                                           plainLyrics=row['manual_lyrics'], source='Добавлено вручную')]
+            self.lyrics_button.setText('Текст песни')
+            self.lyrics_button.setToolTip('Текст добавлен вручную')
+            self.lyrics_button.setEnabled(True)
+            return
         if row.get('submitted_lyrics') is not None:
             text = row['submitted_lyrics']
             self.lyrics_candidates = ([dict(artistName=artist, trackName=title or row['title'],
@@ -1655,7 +1674,7 @@ class Main(QMainWindow):
             target = resolve_shared_soundcloud(shared, cancelled=lambda: self.closing) if shared and allow_track else url
             if shared and allow_track and not album_reference(target):
                 return target
-            return catalog(target, cancelled=lambda: self.closing, settings=dict(self.cfg))
+            return catalog(target, cancelled=lambda: self.closing, settings=self.service_settings())
         if metadata is not None:done(metadata)
         else:self.run_async(load,done,failed)
 
@@ -1673,7 +1692,7 @@ class Main(QMainWindow):
         self.store.update_album_progress(album)
         self.refresh()
 
-    def play_album_at(self, album, index=0):
+    def play_album_at(self, album, index=0, *, playback_path=None, autoplay=True):
         parent=self.store.album_request(album)
         tracks=self.store.album_tracks(album)
         if not parent or not tracks or not 0<=index<len(tracks):return
@@ -1688,22 +1707,26 @@ class Main(QMainWindow):
         self.album_track_index=index
         row=tracks[index]
         self.store.update(parent['id'],status='Играет')
-        self.player.setSource(QUrl.fromLocalFile(row['path']))
+        self.player.setSource(QUrl.fromLocalFile(str(playback_path or row['path'])))
         self.now_title.setText(f"[{index+1}/{len(tracks)}] "+row['title'])
         self.now_title.setToolTip(parent['title']+' · '+row['title'])
         self.now_viewer.setText(parent['viewer']+' · '+parent['title'])
         self.show_cover(row)
         self.deck.set_track(row['title'],parent['title'])
-        self.player.play()
+        if autoplay:
+            self.player.play()
         self.refresh()
         self.start_lyrics_lookup(row)
         self.ensure_cover(row)
 
     def choose_local_mp3(self):
         paths, _ = QFileDialog.getOpenFileNames(self, 'Добавить MP3 с компьютера', '', 'MP3 (*.mp3 *.MP3)')
+        self.import_local_paths(paths, self.viewer.text())
+
+    def import_local_paths(self, paths, viewer=''):
         if not paths:
             return
-        viewer = self.viewer.text().strip() or 'Вручную'
+        viewer = viewer.strip() or 'Вручную'
         self.import_mp3_button.setEnabled(False)
         self.import_mp3_button.setText('Импорт…')
 
@@ -1940,7 +1963,8 @@ class Main(QMainWindow):
     def set_windows_startup(self, enabled):
         startup = self.windows_startup()
         if enabled:
-            startup.setValue('TwitchTune', f'"{sys.executable}" --start-in-tray')
+            executable = getattr(self, 'desktop_executable', None) or sys.executable
+            startup.setValue('TwitchTune', f'"{executable}" --start-in-tray')
         else:
             startup.remove('TwitchTune')
         startup.sync()
@@ -2400,8 +2424,10 @@ class Main(QMainWindow):
             self.refresh()
 
     def retry_selected(self):
+        self.retry_request(self.queue_selected())
+
+    def retry_request(self, row):
         self.sync_request_reward_limits()
-        row = self.queue_selected()
         if row and row['source']=='Альбом':
             self.retry_album(row['album_id'])
             return
@@ -2429,7 +2455,7 @@ class Main(QMainWindow):
         if not row:
             return
         is_album=row['source']=='Альбом'
-        answer = QMessageBox.question(self, 'Удалить альбом полностью?' if is_album else 'Удалить трек полностью?',
+        answer = QMessageBox.question(self, 'Вы уверены, что хотите удалить?',
             row['title'] + ('\n\nУдалить весь альбом, все его песни и обложки, заявку, общую оценку и комментарий?'
                             if is_album else '\n\nУдалить заявку, оценку, комментарий и скачанный файл?')+
                             '\nЗаявка также исчезнет из профиля зрителя.',
@@ -2474,7 +2500,7 @@ class Main(QMainWindow):
     def play_item(self, item):
         self.play_row(self.store.get(item.data(Qt.UserRole)['id']))
 
-    def play_row(self, row):
+    def play_row(self, row, *, playback_path=None, autoplay=True):
         if row and row['source']=='Альбом':
             if row['id']==self.current:
                 self.player.play()
@@ -2495,13 +2521,14 @@ class Main(QMainWindow):
         self.player.stop()
         self.current = row['id']
         self.store.update(row['id'], status='Играет')
-        self.player.setSource(QUrl.fromLocalFile(row['path']))
+        self.player.setSource(QUrl.fromLocalFile(str(playback_path or row['path'])))
         self.now_title.setText(row['title'])
         self.now_title.setToolTip(row['title'])
         self.now_viewer.setText('от ' + row['viewer'])
         self.show_cover(row)
         self.deck.set_track(row['title'], row['viewer'])
-        self.player.play()
+        if autoplay:
+            self.player.play()
         self.refresh()
         self.start_lyrics_lookup(self.store.get(row['id']))
         self.ensure_cover(self.store.get(row['id']))
@@ -2523,7 +2550,10 @@ class Main(QMainWindow):
             row = self.store.get(self.current)
             if row and row['source']=='Альбом':
                 tracks=self.store.album_tracks(row['album_id'])
-                index=getattr(self,'album_track_index',0)+1
+                current_index = getattr(self, 'album_track_index', 0)
+                if 0 <= current_index < len(tracks):
+                    self.store.mark_album_track_listened(tracks[current_index]['id'])
+                index = current_index + 1
                 if index<len(tracks):
                     self.play_album_at(row['album_id'],index)
                     return

@@ -12,6 +12,7 @@ from urllib.parse import quote, urlparse
 
 import requests
 from mutagen.mp3 import MP3
+from recording_identity import mp3_recording_hash
 from PySide6.QtCore import QBuffer, QIODevice, Qt
 from PySide6.QtGui import QImageReader
 
@@ -637,7 +638,7 @@ class TelegramOrders(TelegramClient):
                 if not path.is_file():
                     raise ValueError('MP3 отсутствует. Отмени подготовку и пришли файл заново.')
                 ident = self.store.add_telegram_mp3(
-                    dict(order) | {'path': str(path)}, event.get('user_name') or twitch_id,
+                    dict(order) | {'path': str(path), 'recording_hash': mp3_recording_hash(path)}, event.get('user_name') or twitch_id,
                     redemption, selected[0], selected[2], reward_id=reward_id,
                     reward_priority=reward_priority, viewer_login=event.get('user_login'))
             except ValueError as exc:

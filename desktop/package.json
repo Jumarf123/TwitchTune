@@ -1,0 +1,10 @@
+{
+  "name": "twitchtune-desktop",
+  "productName": "TwitchTune",
+  "version": "1.0.0",
+  "description": "TwitchTune desktop application",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": { "start": "electron .", "test": "node --test test/desktop.test.cjs" },
+  "devDependencies": { "@electron/packager": "20.3.1", "electron": "45.5.0" }
+}

@@ -3,6 +3,28 @@ import json
 
 CRITERIA = (('text', 'Текст'), ('beat', 'Бит'), ('flow', 'Флоу'),
             ('vibe', 'Вайб'), ('mix', 'Сведение / мастеринг'))
+BEAT_CRITERIA = (('melody', 'Мелодия'), ('groove', 'Грув'), ('drums', 'Ударные'),
+                 ('bass', 'Бас'), ('arrangement', 'Аранжировка'),
+                 ('mix', 'Сведение / мастеринг'))
+
+
+def calculate_beat(scores):
+    if any(type(scores.get(key)) is not int or not 1 <= scores[key] <= 6
+           for key, _ in BEAT_CRITERIA):
+        raise ValueError('Выбери оценку от 1 до 6 для каждого критерия бита.')
+    denominator = len(BEAT_CRITERIA) * 6
+    return (66 * sum(scores[key] for key, _ in BEAT_CRITERIA) + denominator // 2) // denominator
+
+
+def beat_details(row):
+    try:
+        value = json.loads(row.get('rating_details') or '{}')
+        if not isinstance(value, dict) or value.get('version') != 2 or value.get('mode') != 'beat':
+            return None
+        calculate_beat(value['scores'])
+        return value
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return None
 
 
 def calculate(scores, text_enabled=True):
@@ -39,6 +61,9 @@ def rating_out_of_66(row):
 
 
 def summary(row):
+    beat = beat_details(row)
+    if beat:
+        return ' · '.join(f"{label}: {beat['scores'][key]}/6" for key, label in BEAT_CRITERIA)
     value = details(row)
     if not value:
         return ''

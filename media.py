@@ -6,14 +6,15 @@ from urllib.parse import quote_plus
 from core import request_priority
 from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError, ExtractorError
-from yandex_direct import extract_direct, validate_full_track, YandexAccessError
+from yandex_direct import extract_direct, validate_full_track, YandexAccessError, YandexSessionRequired
 from track_files import remove_track_files, downloaded_audio_path, track_folder
 from spotify_support import spotify_metadata, choose_spotify_version, SpotifyError
 from covers import download_cover, image_url
 from source_metadata import yandex_metadata
 from soundcloud_text import description_lyrics, description_text, lyrics_record, soundcloud_artist
 from soundcloud_download import extract_soundcloud
-from vk_audio import extract_vk_audio, vk_audio_id
+from vk_audio import extract_vk_audio, vk_audio_url
+from recording_identity import mp3_recording_hash
 
 from limits import MAX_TRACK_SECONDS,MAX_TRACK_BYTES
 
@@ -217,7 +218,12 @@ class Downloader:
             except Exception as exc:
                 row = self.store.get(ident)
                 if row and row['status'] != 'Пропущено':
-                    status = 'Ошибка Яндекса' if row['source'] == 'Яндекс Музыка' and not row['replacement'] else ('Ошибка SoundCloud' if row['source']=='SoundCloud' and not row['replacement'] else 'Нужна замена')
+                    if row['source'] == 'Яндекс Музыка' and not row['replacement']:
+                        status = 'Нужен вход Яндекс' if isinstance(exc, YandexSessionRequired) else 'Ошибка Яндекса'
+                    elif row['source'] == 'SoundCloud' and not row['replacement']:
+                        status = 'Ошибка SoundCloud'
+                    else:
+                        status = 'Нужна замена'
                     self.store.update_download(ident, status=status, error=str(exc)[:1800])
             finally:
                 if request_row and request_row.get('album_id'):
@@ -344,7 +350,10 @@ class Downloader:
                 if isinstance(info.get('filepath'), str):
                     completed_files.append(info['filepath'])
 
-        direct_vk_audio = row['source']=='VK' and not row['replacement'] and bool(vk_audio_id(url))
+        vk_permalink = vk_audio_url(url) if row['source'] == 'VK' and not row['replacement'] else ''
+        direct_vk_audio = bool(vk_permalink)
+        if direct_vk_audio:
+            url = vk_permalink
         vk_settings = dict(getattr(self, 'settings', lambda: {})()) if direct_vk_audio else {}
         direct_soundcloud = row['source']=='SoundCloud' and not row['replacement']
         opts = options(soundcloud=direct_soundcloud)
@@ -417,8 +426,11 @@ class Downloader:
             return self.stop.is_set() or not current or current['status'] == 'Пропущено'
         cover_path = download_cover(cover_info, folder, ident, cancelled=cover_cancelled)
         from_soundcloud = row['source'] == 'SoundCloud' and not row['replacement']
+        recording_url = info.get('webpage_url')
         if not self.store.update_download(ident, title=title, path=str(p), status='Готово', error='',
                                    artist=str(artist or ''), track=str(track), duration=info.get('duration') or 0,
+                                   recording_hash=mp3_recording_hash(p),
+                                   recording_url=recording_url if isinstance(recording_url, str) else '',
                                    cover_url=image_url(cover_info), cover_path=cover_path,
                                    description_lyrics=description_lyrics(info.get('description')) if from_soundcloud else (row.get('description_lyrics','') if row['source']=='SoundCloud' else ''),
                                    soundcloud_description=description_text(info.get('description')) if from_soundcloud else (row.get('soundcloud_description','') if row['source']=='SoundCloud' else ''),
