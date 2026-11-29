@@ -37,10 +37,13 @@ export function Ranking({ state, action, onSelect }) {
     {rows.length ? <ol className="ranking-list">
       {rows.slice(0, limit).map((row, index) => <li key={row.id} className={'rank-row ' + (index === 0 ? 'rank-first' : '')}>
         <span className="rank-place" aria-label={'Место ' + (index + 1)}>{index === 0 ? <Trophy size={17} /> : index + 1}</span>
-        <button type="button" className="track-select" aria-pressed={state.selected?.id === row.id} onClick={() => onSelect(row)}>
-          <Artwork row={row} /><span className="track-title"><strong title={row.title}>{trackName(row)}</strong>
-            <span>{[row.artist, row.viewer, row.review?.mode === 'beat' ? 'Бит' : null].filter(Boolean).join(' · ')}</span></span>
-        </button>
+        <div className="track-entry">
+          <Artwork row={row} />
+          <button type="button" className="track-select" aria-pressed={state.selected?.id === row.id} onClick={() => onSelect(row)}>
+            <span className="track-title"><strong title={row.title}>{trackName(row)}</strong>
+              <span>{[row.artist, row.viewer, row.review?.mode === 'beat' ? 'Бит' : null].filter(Boolean).join(' · ')}</span></span>
+          </button>
+        </div>
         <span className="rank-score">{rating(row)}</span>
         <IconButton icon={state.now?.id === row.id ? AudioLines : Play} label={'Воспроизвести ' + trackName(row)}
           disabled={!row.playable} onClick={() => action('play', { id: row.id })} />

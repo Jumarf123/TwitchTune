@@ -1,5 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { AudioLines, Check, Disc3, GripHorizontal, Music2, X } from 'lucide-react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { AudioLines, Check, Disc3, GripHorizontal, Music2, X, ZoomIn } from 'lucide-react';
+import { trackName } from './model';
+
+export const ArtworkPreviewContext = createContext(null);
 
 export function Button({ children, kind = '', className = '', icon: Icon, ...props }) {
   return <button type="button" className={'button ' + kind + ' ' + className} {...props}>
@@ -14,13 +17,28 @@ export function IconButton({ icon: Icon, label, className = '', ...props }) {
 }
 
 export function Artwork({ row, className = '' }) {
+  const open = useContext(ArtworkPreviewContext);
   const [failed, setFailed] = useState(false);
   useEffect(() => setFailed(false), [row?.id, row?.cover]);
-  return <div className={'artwork ' + className} aria-hidden="true">
-    {row?.cover && !failed
-      ? <img src={'/api/cover/' + encodeURIComponent(row.id)} alt="" loading="lazy" onError={() => setFailed(true)} />
-      : <Disc3 className="record-mark" strokeWidth={1.3} />}
+  const classes = 'artwork ' + className;
+  if (!row?.cover || failed) return <div className={classes} aria-hidden="true">
+    <Disc3 className="record-mark" strokeWidth={1.3} />
   </div>;
+  const src = '/api/cover/' + encodeURIComponent(row.id);
+  const name = trackName(row);
+  return <button type="button" className={classes} aria-label={'Открыть обложку «' + name + '»'}
+    aria-haspopup="dialog" title="Открыть обложку" onClick={() => open({ src, name })}>
+    <img src={src} alt="" loading="lazy" onError={() => setFailed(true)} />
+    <ZoomIn className="artwork-zoom" size={15} aria-hidden="true" />
+  </button>;
+}
+
+export function ArtworkPreview({ artwork, onClose }) {
+  const [failed, setFailed] = useState(false);
+  return <Modal title={'Обложка · ' + artwork.name} onClose={onClose} className="cover-dialog">
+    {failed ? <p role="status">Обложка недоступна.</p> :
+      <img src={artwork.src} alt={'Обложка «' + artwork.name + '»'} onError={() => setFailed(true)} />}
+  </Modal>;
 }
 
 export function Empty({ title, body, icon: Icon = Music2, children }) {
@@ -32,7 +50,7 @@ export function Empty({ title, body, icon: Icon = Music2, children }) {
   </div>;
 }
 
-export function Modal({ title, onClose, children, wide = false, modeless = false }) {
+export function Modal({ title, onClose, children, wide = false, modeless = false, className = '' }) {
   const ref = useRef(null);
   const onCloseRef = useRef(onClose);
   const drag = useRef(null);
@@ -104,7 +122,8 @@ export function Modal({ title, onClose, children, wide = false, modeless = false
       dialog.close();
     };
   }, [modeless]);
-  return <dialog ref={ref} className={'modal ' + (wide ? 'wide ' : '') + (modeless ? 'modeless' : '')} aria-label={title}>
+  return <dialog ref={ref} className={'modal ' + (wide ? 'wide ' : '') + (modeless ? 'modeless ' : '') + className}
+    aria-label={title}>
     <header className={'modal-head' + (modeless ? ' drag-handle' : '')}
       tabIndex={modeless ? 0 : undefined} aria-label={modeless ? 'Переместить окно стрелками' : undefined}
       onPointerDown={modeless ? begin : undefined} onPointerMove={modeless ? dragWindow : undefined}

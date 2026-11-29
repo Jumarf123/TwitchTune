@@ -5,7 +5,7 @@ import { Albums, HistoryPage, Profiles, Queue, Settings as SettingsPage } from '
 import { Ranking } from './ranking.jsx';
 import { ResultCard } from './result-card';
 import { Lyrics, Player, Review } from './studio';
-import { Button, Controls, Empty, IconButton, Logo, Modal } from './ui';
+import { ArtworkPreview, ArtworkPreviewContext, Button, Controls, Empty, IconButton, Logo, Modal } from './ui';
 import { PixelBackdrop } from './backdrop';
 import { useLiveSpectrum } from './spectrum';
 import { defaultTheme, themes, themeVariables } from './themes';
@@ -40,6 +40,7 @@ function App() {
   const [settingsService, setSettingsService] = useState('vk');
   const [showReview, setShowReview] = useState(true);
   const [lyricsRow, setLyricsRow] = useState(null);
+  const [artwork, setArtwork] = useState(null);
   const [resultRow, setResultRow] = useState(null);
   const [logOpen, setLogOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -133,7 +134,7 @@ function App() {
 
   useEffect(() => {
     function toggle(event) {
-      if (event.code === 'Space' && !event.repeat && !state?.dialog && !lyricsRow && !logOpen && !resultRow &&
+      if (event.code === 'Space' && !event.repeat && !state?.dialog && !lyricsRow && !logOpen && !resultRow && !artwork &&
           !event.target.closest?.('button, input, textarea, select, a, [contenteditable]')) {
         event.preventDefault();
         action('toggle');
@@ -141,7 +142,7 @@ function App() {
     }
     window.addEventListener('keydown', toggle);
     return () => window.removeEventListener('keydown', toggle);
-  }, [action, Boolean(state?.dialog), lyricsRow, logOpen, resultRow]);
+  }, [action, Boolean(state?.dialog), lyricsRow, logOpen, resultRow, artwork]);
 
   const notice = localNotice || state?.feedback;
   useEffect(() => {
@@ -231,7 +232,7 @@ function App() {
   };
   const shared = { state, action, onSelect, goSettings, goAlbums: openAlbum };
   const reviewRow = state.selected || (state.now?.album_position ? state.queue.find((row) => row.id === state.currentId) : state.now);
-  return <div className="app">
+  return <ArtworkPreviewContext.Provider value={setArtwork}><div className="app">
     <PixelBackdrop scene={state.preferences.scene} motion={state.preferences.motion} accent={accent}
       playing={state.player.playing} spectrum={spectrum} />
     {nav}
@@ -266,12 +267,13 @@ function App() {
       onClose={() => control(state.dialog.id, 'reject')}>
       {state.dialog.body.map((node, index) => <Controls key={node?.id ?? index} node={node} control={control} />)}
     </Modal>}
+    {artwork && <ArtworkPreview key={artwork.src} artwork={artwork} onClose={() => setArtwork(null)} />}
     {notice && notice.id !== dismissed && <div className={'toast ' + notice.kind} role={notice.kind === 'error' ? 'alert' : 'status'}>
       {notice.kind === 'error' ? <CircleAlert size={18} /> : <CircleCheck size={18} />}
       <span>{notice.text}</span><IconButton icon={X} label="Закрыть уведомление"
         onClick={() => localNotice ? setLocalNotice(null) : setDismissed(notice.id)} />
     </div>}
-  </div>;
+  </div></ArtworkPreviewContext.Provider>;
 }
 
 createRoot(document.getElementById('root')).render(<App />);

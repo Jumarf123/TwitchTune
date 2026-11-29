@@ -11,6 +11,17 @@ import { chromium } from 'playwright';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const fixture = await readFile(join(root, 'tests', 'fixtures', 'silence-6s.mp3'));
 
+function withCover(mp3) {
+  const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABgAAAAQCAIAAACDRijCAAAACXBIWXMAAA9hAAAPYQGoP6dpAAAAHElEQVQ4jWMsvrmUgRqAiSqmjBo0atCoQSPYIAAlkwIRLxLMvQAAAABJRU5ErkJggg==', 'base64');
+  const picture = Buffer.concat([Buffer.from([0]), Buffer.from('image/png'), Buffer.from([0, 3, 0]), image]);
+  const frame = Buffer.alloc(10);
+  frame.write('APIC');
+  frame.writeUInt32BE(picture.length, 4);
+  const size = frame.length + picture.length;
+  const tag = Buffer.from([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, size >> 7, size & 0x7f]);
+  return Buffer.concat([tag, frame, picture, mp3]);
+}
+
 function engine(profile) {
   const python = process.env.TWITCHTUNE_TEST_PYTHON ||
     join(root, '.venv', ...(process.platform === 'win32' ? ['Scripts', 'python.exe'] : ['bin', 'python']));
@@ -97,13 +108,27 @@ test('production browser: import, playback, original review, beat, lyrics, histo
 
     await page.getByRole('textbox', { name: 'Ник зрителя', exact: true }).fill('web_tester');
     await page.getByLabel('Файлы MP3').setInputFiles([
-      { name: 'Сигнал.mp3', mimeType: 'audio/mpeg', buffer: fixture },
+      { name: 'Сигнал.mp3', mimeType: 'audio/mpeg', buffer: withCover(fixture) },
       { name: 'Грув.mp3', mimeType: 'audio/mpeg', buffer: fixture },
       { name: 'Ритм.mp3', mimeType: 'audio/mpeg', buffer: fixture },
     ]);
     const track = queue().getByRole('button', { name: /Сигнал.*web_tester/ });
     const beat = queue().getByRole('button', { name: /Грув.*web_tester/ });
     await queue().getByRole('button', { name: /Ритм.*web_tester/ }).waitFor();
+    const coverButton = queue().getByRole('button', { name: 'Открыть обложку «Сигнал»', exact: true });
+    const coverDialog = page.getByRole('dialog', { name: 'Обложка · Сигнал', exact: true });
+    const selectionBeforeCover = (await getState()).selected?.id;
+    await coverButton.click();
+    const fullCover = coverDialog.getByRole('img', { name: 'Обложка «Сигнал»', exact: true });
+    await fullCover.waitFor();
+    await fullCover.evaluate((image) => image.decode());
+    assert(await fullCover.evaluate((image) => image.naturalWidth > 0 && image.clientWidth > 42));
+    assert.equal((await getState()).selected?.id, selectionBeforeCover);
+    assert.equal((await getState()).player.playing, false);
+    await page.keyboard.press('Escape');
+    await coverDialog.waitFor({ state: 'hidden' });
+    await coverButton.press('Enter');
+    await coverDialog.getByRole('button', { name: 'Закрыть', exact: true }).click();
     await track.click();
     await review().getByText('Сигнал', { exact: true }).waitFor();
 
@@ -172,6 +197,16 @@ test('production browser: import, playback, original review, beat, lyrics, histo
     await player().getByRole('button', { name: 'Пауза', exact: true }).click();
     await player().getByRole('button', { name: 'Воспроизвести', exact: true }).waitFor();
     assert.equal(await page.locator('.pixel-backdrop').getAttribute('data-playback'), 'idle');
+    await page.setViewportSize({ width: 390, height: 480 });
+    await player().getByRole('button', { name: 'Открыть обложку «Сигнал»', exact: true }).click();
+    await fullCover.waitFor();
+    assert(await coverDialog.evaluate((dialog) => {
+      const bounds = dialog.getBoundingClientRect();
+      return bounds.top >= 0 && bounds.right <= innerWidth && bounds.bottom <= innerHeight;
+    }));
+    assert.equal((await getState()).player.playing, false);
+    await coverDialog.getByRole('button', { name: 'Закрыть', exact: true }).click();
+    await page.setViewportSize({ width: 1365, height: 653 });
 
     await review().getByRole('checkbox', { name: 'Оценивать текст' }).uncheck();
     assert.equal(await review().getByRole('button', { name: 'Текст: 6', exact: true }).isDisabled(), true);

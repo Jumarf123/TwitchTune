@@ -22,13 +22,16 @@ export function TrackList({ rows, state, action, onSelect, history = false, empt
         const selected = state.selected?.id === row.id;
         const metadata = [row.artist, row.viewer, row.source].filter(Boolean).join(' · ');
         return <li key={row.id} className={'track-columns track-row ' + (selected ? 'selected ' : '') + (playing ? 'current' : '')}>
-          <button type="button" className="track-select" aria-pressed={selected} onClick={() => onSelect(row)}
-            onDoubleClick={() => row.playable && action('play', { id: row.id })}>
-            <Artwork row={row} /><span className="track-title"><strong title={row.title}>{trackName(row)}</strong>
-              <span title={metadata}>{metadata}</span></span>
-            {(row.vip_priority || row.reward_priority || row.donation_priority) ? <Crown size={15}
-              aria-label={row.donation_priority ? 'Донатный заказ' : 'Приоритетная заявка'} className="priority-icon" /> : null}
-          </button>
+          <div className="track-entry">
+            <Artwork row={row} />
+            <button type="button" className="track-select" aria-pressed={selected} onClick={() => onSelect(row)}
+              onDoubleClick={() => row.playable && action('play', { id: row.id })}>
+              <span className="track-title"><strong title={row.title}>{trackName(row)}</strong>
+                <span title={metadata}>{metadata}</span></span>
+              {(row.vip_priority || row.reward_priority || row.donation_priority) ? <Crown size={15}
+                aria-label={row.donation_priority ? 'Донатный заказ' : 'Приоритетная заявка'} className="priority-icon" /> : null}
+            </button>
+          </div>
           <div className="track-state">
             <span className={'chip track-status ' + statusClass(row)}>{history ? rating(row) || row.status : row.status}</span>
             {!history && row.heardBefore && <span className="heard-badge">Уже прослушано</span>}
@@ -255,11 +258,14 @@ export function Albums({ state, action }) {
           onClick={() => action('album-play', { id: album.id, index })} />
       </li>)}</ul>
     </div> : state.albums.length ? <ul className="viewer-list album-list">{state.albums.map((albumItem) =>
-      <li key={albumItem.id}><button type="button" onClick={() => action('album-open', { id: albumItem.id })}>
-        <Artwork row={albumItem.artwork} /><span><strong>{albumItem.title}</strong>
-          <small>{[albumItem.artist, albumItem.year, albumItem.source].filter(Boolean).join(' · ')}</small></span>
-        <span className="viewer-value">{albumItem.downloaded || 0}/{albumItem.tracks}<ChevronRight size={16} /></span>
-      </button></li>)}</ul> : <Empty title="Альбомов пока нет" body="Вставь ссылку на альбом или плейлист." icon={Disc3} />}
+      <li key={albumItem.id} className="track-entry">
+        <Artwork row={albumItem.artwork} />
+        <button type="button" className="track-select" onClick={() => action('album-open', { id: albumItem.id })}>
+          <span className="track-title"><strong>{albumItem.title}</strong>
+            <small>{[albumItem.artist, albumItem.year, albumItem.source].filter(Boolean).join(' · ')}</small></span>
+          <span className="viewer-value">{albumItem.downloaded || 0}/{albumItem.tracks}<ChevronRight size={16} /></span>
+        </button>
+      </li>)}</ul> : <Empty title="Альбомов пока нет" body="Вставь ссылку на альбом или плейлист." icon={Disc3} />}
   </section>;
 }
 
