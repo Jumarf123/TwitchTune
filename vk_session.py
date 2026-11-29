@@ -122,12 +122,14 @@ def session_user_id(ydl,webpage=''):
 def check_vk_session(settings):
     from yt_dlp import YoutubeDL
     from yt_dlp.networking import Request
+    from network_route import youtube_network_options
     class Silent:
         def debug(self,*_):pass
         def warning(self,*_):pass
         def error(self,*_):pass
     try:
-        with YoutubeDL({'quiet':True,'no_warnings':True,'socket_timeout':12,'logger':Silent()},auto_init=False) as ydl:
+        with YoutubeDL({'quiet':True,'no_warnings':True,'socket_timeout':12,'logger':Silent(),
+                        **youtube_network_options('https://vk.ru/')},auto_init=False) as ydl:
             if not attach_vk_session(ydl,settings,refresh=True):raise VKSessionError('Выбери источник входа VK Музыки.')
             from urllib.parse import urlparse
             login_wall=False

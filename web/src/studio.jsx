@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AudioLines, BookOpen, CircleCheck, ExternalLink, FileText,
-  LoaderCircle, Music2, Pause, Play, RotateCcw, Share2, SkipBack, SkipForward, SlidersHorizontal, Volume2, X } from 'lucide-react';
+  LoaderCircle, Music2, Pause, Play, RotateCcw, Share2, SkipBack, SkipForward, SlidersHorizontal, Sparkles, Volume2, X } from 'lucide-react';
 import { Artwork, Button, Empty, IconButton, Modal } from './ui';
 import { clock, draftFor, rating, totalScore, trackName } from './model';
 import { playbackAnchor, playbackPosition } from './playback-clock';
@@ -135,8 +135,16 @@ export function Player({ state, action, showLyrics, spectrum, accent }) {
 }
 
 export function Review({ row, state, action, showLyrics, onShare, onClose }) {
-  const [draft, setDraft] = useState(() => state.preferences.recovery && state.drafts?.[row.id] || draftFor(row));
+  const restoredDraft = state.preferences.recovery ? state.drafts?.[row.id] : null;
+  const [draft, setDraft] = useState(() => restoredDraft || draftFor(row));
   const edits = useRef(draft);
+  const touched = useRef(false);
+  useEffect(() => {
+    if (restoredDraft && !touched.current) {
+      edits.current = restoredDraft;
+      setDraft(restoredDraft);
+    }
+  }, [restoredDraft]);
   const [saved, setSaved] = useState(false);
   const beatAvailable = state.preferences.beat && row?.source !== 'Альбом' && !row?.album_id;
   const mode = beatAvailable ? draft.mode : 'track';
@@ -146,6 +154,7 @@ export function Review({ row, state, action, showLyrics, onShare, onClose }) {
   const archiveGrade = rating(row);
   const set = (name, value) => {
     setSaved(false);
+    touched.current = true;
     const next = { ...edits.current, [name]: value };
     edits.current = next;
     setDraft(next);
@@ -209,7 +218,7 @@ function safeExternal(value) {
   return '';
 }
 
-export function Lyrics({ row, data, action, onClose }) {
+export function Lyrics({ row, data, action, gemini, onClose, onConfigure }) {
   const [artist, setArtist] = useState(row.artist || '');
   const [title, setTitle] = useState(trackName(row));
   const [manual, setManual] = useState('');
@@ -217,7 +226,7 @@ export function Lyrics({ row, data, action, onClose }) {
   const [editing, setEditing] = useState(false);
   const [fontSize, setFontSize] = useState(16);
   const [refine, setRefine] = useState(false);
-  const [index, setIndex] = useState(null);
+  const [selection, setSelection] = useState('');
   const view = data?.id === row.id ? data : null;
   useEffect(() => {
     if (view) {
@@ -228,13 +237,16 @@ export function Lyrics({ row, data, action, onClose }) {
   useEffect(() => {
     if (view && !edited) setManual(view.manual);
   }, [view?.manual, edited]);
-  useEffect(() => setIndex(null), [view?.records?.length, view?.generation]);
+  useEffect(() => setSelection(view?.preferred || ''), [view?.preferred, view?.manual]);
   const records = view?.records || [];
-  const selection = index ?? records.findIndex((record) => record.recommended);
-  const result = records[selection];
+  const result = records.find((record) => record.key === selection) ||
+    records.find((record) => record.recommended && !record.needsVerification) ||
+    records.find((record) => record.recommended);
   const source = safeExternal(result?.sourceUrl);
   const lookup = { id: row.id, artist, title };
-  return <Modal title="Текст песни" onClose={onClose} wide modeless>
+  const ai = view?.ai;
+  const [aiHint, setAiHint] = useState(false);
+  return <Modal title="Текст песни" onClose={onClose} wide modeless className="lyrics-dialog">
     <div className="lyrics-heading"><Artwork row={row} /><div><strong>{trackName(row)}</strong><p>{row.artist || row.viewer}</p></div></div>
     {refine && <form className="lyrics-search" onSubmit={(event) => { event.preventDefault(); action('lyrics-search', lookup); }}>
       <label className="control-field"><span>Исполнитель</span><input value={artist} onChange={(event) => setArtist(event.target.value)} /></label>
@@ -249,6 +261,13 @@ export function Lyrics({ row, data, action, onClose }) {
       <Button icon={ExternalLink} kind="subtle" onClick={() => action('lyrics-verify', {
         ...lookup, url: result?.source === 'Genius' ? source : '',
       })}>Открыть в Genius</Button>
+      <Button icon={ExternalLink} kind="subtle" onClick={() => action('lyrics-verify', {
+        ...lookup, source: 'ReRuRa', url: result?.source === 'ReRuRa' ? source : '',
+      })}>Открыть в ReRuRa</Button>
+      <Button icon={ai?.loading ? LoaderCircle : Sparkles} kind="secondary" disabled={ai?.loading || !!ai?.opening}
+        onClick={() => gemini?.configured ? action('lyrics-ai', lookup) : setAiHint(true)}>
+        {ai?.loading ? 'ИИ ищет…' : 'ИИ-поиск'}
+      </Button>
       {row.source === 'SoundCloud' && <Button icon={FileText} kind="subtle"
         onClick={() => action('description', { id: row.id })}>Описание SoundCloud</Button>}
       <div className="lyrics-size">
@@ -256,6 +275,24 @@ export function Lyrics({ row, data, action, onClose }) {
         <Button aria-label="Увеличить текст" disabled={fontSize >= 24} onClick={() => setFontSize(fontSize + 1)}>А+</Button>
       </div>
     </div>
+    {aiHint && !gemini?.configured && <div className="control-row">
+      <p className="control-text">Для ИИ-поиска нужен ключ Google AI Studio.</p>
+      <Button onClick={onConfigure}>Подключить Gemini</Button>
+    </div>}
+    {ai && <div className="control-stack">
+      {(ai.loading || ai.opening) && <p className="control-text" role="status">
+        {ai.opening ? 'Загружаем текст по найденной ссылке…' : 'Ищет ' + ai.model}
+      </p>}
+      {ai.choices.length > 0 && <div className="lyrics-ai-links" aria-label="Ссылки Gemini">
+        {ai.choices.map((item) => <div key={item.url} className="lyrics-ai-link">
+          <Button disabled={!!ai.opening} onClick={() => action('lyrics-ai-open', { id: row.id, url: item.url })}>
+            Загрузить с {item.source}
+          </Button>
+          <span title={item.url}>{item.url}</span>
+        </div>)}
+      </div>}
+      {ai.error && <p className="control-text" role="status">{ai.error}</p>}
+    </div>}
     {editing ? <form className="control-stack" onSubmit={(event) => {
       event.preventDefault();
       action('lyrics-save', { id: row.id, text: manual });
@@ -269,18 +306,25 @@ export function Lyrics({ row, data, action, onClose }) {
           action('lyrics-save', { id: row.id, text: '' }); setManual(''); setEdited(false); setEditing(false);
         }}>Удалить свой текст</Button>}</div>
     </form> : <>
-      {(records.length > 1 || records.length === 1 && selection < 0) &&
-        <select aria-label="Версия текста" value={selection} onChange={(event) => setIndex(Number(event.target.value))}>
-          <option value={-1} disabled>Выбери подходящую запись</option>
-          {records.map((item, i) => <option key={i} value={i}>{[item.source, item.artistName, item.trackName,
+      {(records.length > 1 || records.length === 1 && !result) &&
+        <select aria-label="Источник текста" value={result?.key || ''} onChange={(event) => setSelection(event.target.value)}>
+          <option value="" disabled>Выбери источник текста</option>
+          {records.map((item) => <option key={item.key} value={item.key}>{[item.source, item.artistName, item.trackName,
             item.albumName, item.duration ? clock(item.duration) : ''].filter(Boolean).join(' · ')}</option>)}
         </select>}
+      {view?.loading && records.length > 0 && <p className="control-text" role="status">Ищем в остальных источниках…</p>}
       {view?.error && result && <p role="status" className="control-text">{view.error}</p>}
       {result ? <div className="lyrics-result"><div className="lyrics-source">{source
         ? <a href={source} target="_blank" rel="noreferrer">{result.source} <ExternalLink size={13} /></a>
         : <span>{result.source}</span>}{result.cachedCopy && <span>Сохранённая копия</span>}</div>
         {result.descriptionFallback && <p className="control-text">Полное описание SoundCloud</p>}
-        <pre style={{ fontSize }} tabIndex={0} aria-label="Прокручиваемый текст песни">{result.instrumental ? 'Запись отмечена как инструментальная.' : result.plainLyrics}</pre></div>
+        {result.needsVerification ? <div className="control-row">
+          <p className="control-text">Сайт просит подтвердить вход.</p>
+          <Button onClick={() => action('lyrics-verify', { ...lookup, source: result.source, url: source })}>
+            Пройти проверку в {result.source}
+          </Button>
+        </div> : <pre style={{ fontSize }} tabIndex={0} aria-label="Прокручиваемый текст песни">{result.instrumental ?
+          'Запись отмечена как инструментальная.' : result.plainLyrics}</pre>}</div>
         : <Empty title={view?.loading || !view ? 'Ищем текст…' : records.length ? 'Найдены возможные совпадения' : 'Текст не найден'}
           body={view?.error || (view?.loading ? '' : 'Уточни исполнителя и название или добавь текст вручную.')} icon={BookOpen} />}
     </>}

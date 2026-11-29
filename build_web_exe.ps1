@@ -42,6 +42,11 @@ if (Test-Path -LiteralPath $ffmpegLicense -PathType Leaf) {
 $arguments += 'web_app.py'
 & $Python -m PyInstaller @arguments
 if ($LASTEXITCODE -ne 0) { throw 'TwitchTune Web packaging failed.' }
+$engineFolder = Join-Path $distPath 'TwitchTuneWeb'
+Copy-Item -LiteralPath (Join-Path $engineFolder 'TwitchTuneWeb.exe') -Destination (Join-Path $engineFolder 'twitchtune_EU.exe') -Force
+& $Python -m PyInstaller --noconfirm --windowed --onefile --name twitchtune_RU --distpath $distPath network_worker_entry.py
+if ($LASTEXITCODE -ne 0) { throw 'TwitchTune RU network engine packaging failed.' }
+Copy-Item -LiteralPath "$distPath/twitchtune_RU.exe" -Destination (Join-Path $engineFolder 'twitchtune_RU.exe') -Force
 & $Python -m PyInstaller --noconfirm --name TwitchTuneBridge --console --onefile --distpath $distPath browser_native_host.py
 if ($LASTEXITCODE -ne 0) { throw 'Browser bridge packaging failed.' }
 Copy-Item -LiteralPath "$distPath/TwitchTuneBridge.exe" -Destination "$distPath/TwitchTuneWeb/TwitchTuneBridge.exe" -Force

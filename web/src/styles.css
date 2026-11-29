@@ -304,11 +304,20 @@ button.artwork:is(:hover, :focus-visible) .artwork-zoom { opacity: 1; }
 }
 .modal.modeless[open] { display: flex; flex-direction: column; }
 .modeless .modal-content { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.lyrics-dialog .modal-content { display: flex; flex-direction: column; }
+.lyrics-dialog .modal-content > * { flex: 0 0 auto; }
+.lyrics-dialog .modal-content > .lyrics-result {
+  display: flex; flex-direction: column; flex: 0 1 auto; min-height: min(116px, 28dvh);
+}
+.lyrics-result > :not(pre) { flex-shrink: 0; }
 .drag-handle { cursor: grab; touch-action: none; user-select: none; flex-shrink: 0; }
 .drag-handle:active { cursor: grabbing; }
 .drag-handle h2 { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .drag-handle h2 svg { color: var(--dim); }
 .lyrics-size { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.lyrics-ai-links { min-width: 0; display: grid; gap: 6px; }
+.lyrics-ai-link { min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.lyrics-ai-link span { min-width: 0; color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; flex: 1 1 175px; }
 .modal::backdrop { background: #09070dbb; backdrop-filter: blur(2px); }
 .modal-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 11px 15px; border-bottom: 1px solid var(--edge); }
 .modal-head h2 { font-size: 1.1rem; font-weight: 690; }
@@ -337,6 +346,7 @@ button.artwork:is(:hover, :focus-visible) .artwork-zoom { opacity: 1; }
 .lyrics-result { border: 1px solid var(--edge); border-radius: 9px; background: var(--base); padding: 10px 12px; }
 .lyrics-source { color: var(--muted); font-size: .8125rem; display: flex; gap: 10px; align-items: center; }
 .lyrics-result pre {
+  min-block-size: 0;
   max-block-size: min(45dvh, 460px);
   overflow: auto;
   overscroll-behavior: contain;

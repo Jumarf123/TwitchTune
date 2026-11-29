@@ -8,7 +8,8 @@ const renderer = join(root, 'web', 'dist');
 const icon = join(root, 'assets', 'twitchtune.ico');
 
 async function run() {
-  await Promise.all([access(join(engine, 'TwitchTuneWeb.exe')), access(join(renderer, 'index.html'))]);
+  await Promise.all([access(join(engine, 'twitchtune_EU.exe')), access(join(engine, 'twitchtune_RU.exe')),
+    access(join(renderer, 'index.html'))]);
   const outputs = await packager({
     dir: __dirname, name: 'TwitchTune', executableName: 'TwitchTune',
     out: join(root, 'dist'), platform: 'win32', arch: 'x64',

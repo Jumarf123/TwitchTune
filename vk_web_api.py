@@ -31,8 +31,7 @@ def token_value(data):
     return ''
 
 
-def web_audio_record(extractor,url,ident):
-    """Return raw exact-ID record; propagate only fixed, non-sensitive messages."""
+def web_access(extractor, ident):
     host=vk_host(extractor._downloader)
     digest=hashlib.sha256()
     for cookie in sorted(extractor._downloader.cookiejar,key=lambda c:(c.domain,c.name,c.path)):
@@ -60,6 +59,28 @@ def web_audio_record(extractor,url,ident):
             while len(_cache)>4:_cache.popitem(last=False)
     finally:_lock.release()
     if extractor.cancelled():raise VKWebError('Загрузка отменена.')
+    return host, token, key
+
+
+def web_audio_lyrics(extractor, ident, lyrics_id):
+    """Use the lyric ID supplied by the already verified track response."""
+    host, token, _ = web_access(extractor, ident)
+    data = urlencode({'lyrics_id': lyrics_id, 'access_token': token, 'v': API_VERSION,
+                      'client_id': WEB_CLIENT_ID}).encode()
+    try:
+        envelope = extractor.reload_playback('https://web.api.' + host + '/method/audio.getLyrics',
+                                               ident, data, 'https://' + host + '/')
+    except Exception:
+        raise VKWebError('Не удалось получить текст из VK Музыки.') from None
+    response = envelope.get('response') if isinstance(envelope, dict) else None
+    if not isinstance(response, dict) or str(response.get('lyrics_id', lyrics_id)) != lyrics_id:
+        return {}
+    return response
+
+
+def web_audio_record(extractor,url,ident):
+    """Return raw exact-ID record; propagate only fixed, non-sensitive messages."""
+    host, token, key = web_access(extractor, ident)
     shared_id=urlparse(url).path.rstrip('/').removeprefix('/audio')
     # The caller already validated this exact single-track URL, including its key.
     params={'audios':shared_id,'access_token':token,'v':API_VERSION,'client_id':WEB_CLIENT_ID}

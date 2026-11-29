@@ -1,0 +1,110 @@
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from lyrics import LyricsError
+from lyrics_gemini import MODELS, find_lyrics_links, lyric_link
+from lyrics_rerura import ReruraProvider, ReruraVerificationRequired, rerura_record
+from lyrics_resolver import LyricsResolver
+from lyrics_sources import VKLyricsProvider
+from web_bridge import WebBridge
+
+
+RERURA = 'https://rerura.com/russian/test-artist-test-song-123'
+GENIUS = 'https://genius.com/Test-artist-test-song-lyrics'
+
+
+class LyricsExpansionTests(unittest.TestCase):
+    def test_gemini_fallbacks_keep_google_search_and_reject_untrusted_urls(self):
+        replies = [Mock(status_code=503), Mock(status_code=429),
+                   Mock(status_code=200, json=Mock(return_value={'candidates': [{'content': {'parts': [
+                       {'text': f'https://evil.test/song-lyrics\n{GENIUS}?utm_source=example\n{RERURA}'}]}}]}))]
+        with patch('lyrics_gemini.requests.post', side_effect=replies) as post:
+            choices = find_lyrics_links('x'*32, 'Test Artist', 'Test Song')
+        self.assertEqual([choice['url'] for choice in choices], [GENIUS, RERURA])
+        for call, model in zip(post.call_args_list, MODELS, strict=True):
+            self.assertTrue(call.args[0].endswith(model + ':generateContent'))
+            self.assertEqual(call.kwargs['json']['tools'], [{'google_search': {}}])
+            self.assertFalse(call.kwargs['allow_redirects'])
+        self.assertIsNone(lyric_link('https://rerura.com/russian/artist/test-123'))
+        self.assertIsNone(lyric_link('https://genius.com:1234/test-lyrics'))
+
+    def test_gemini_invalid_key_stops_without_other_models(self):
+        with patch('lyrics_gemini.requests.post', return_value=Mock(status_code=403)) as post:
+            with self.assertRaisesRegex(LyricsError, 'Проверь ключ Gemini'):
+                find_lyrics_links('x'*32, 'Test Artist', 'Test Song')
+        post.assert_called_once()
+
+    def test_single_ai_link_is_loaded_and_two_links_are_offered(self):
+        row = {'id': 'track'}
+        one = {'source': 'Genius', 'url': GENIUS}
+        two = {'source': 'ReRuRa', 'url': RERURA}
+
+        def synchronous(work, done, failed):
+            done(work())
+
+        for links in ([one], [one, two]):
+            bridge = SimpleNamespace(lyrics={'id': 'track', 'artist': 'Artist', 'title': 'Song', 'ai': {}},
+                main=SimpleNamespace(closing=False, run_async=synchronous), next_lyrics_revision=lambda: 1,
+                publish=Mock(), load_ai_lyrics=Mock())
+            with patch('web_bridge.get_gemini_key', return_value='x'*32), \
+                    patch('web_bridge.find_lyrics_links', return_value=links):
+                WebBridge.search_ai_lyrics(bridge, row, {})
+            self.assertEqual(bridge.lyrics['ai']['choices'], links)
+            self.assertFalse(bridge.lyrics['ai']['loading'])
+            if len(links) == 1:
+                bridge.load_ai_lyrics.assert_called_once_with(row, one)
+            else:
+                bridge.load_ai_lyrics.assert_not_called()
+
+    def test_rerura_uses_song_search_form_and_only_exact_version(self):
+        provider = ReruraProvider()
+        home = '<form action="/lookup"><input type="search" name="query"></form>'
+        found = ('<a href="/russian/test-artist-test-song-remix-456">Wrong</a>'
+                 '<a href="/russian/test-artist-test-song-123">Correct</a>')
+        body = ('<h1>Test Artist — Test Song</h1><main>'
+                '<div class="lyrics-text">Строка<br><i>Другая</i> строка<button>Реклама</button></div></main>')
+        with patch.object(provider, 'fetch', side_effect=[home, found, body]) as fetch:
+            records = provider.search('Test Artist', 'Test Song')
+        self.assertEqual(records[0]['plainLyrics'], 'Строка\nДругая строка')
+        self.assertEqual(records[0]['sourceUrl'], RERURA)
+        self.assertEqual(fetch.call_args_list[1].args[:2],
+                         ('https://rerura.com/lookup', {'query': 'Test Artist Test Song'}))
+        with self.assertRaises(ReruraVerificationRequired):
+            rerura_record(RERURA, '<h1>Click if you are human</h1>', 'Test Artist', 'Test Song')
+
+    def test_sources_report_first_result_before_slow_provider(self):
+        started, released = Event(), Event()
+        first = {'id': '42', 'source': 'LRCLIB', 'plainLyrics': 'Быстрый текст'}
+        later = {'id': '13', 'source': 'ReRuRa', 'plainLyrics': 'Другой текст'}
+        resolver = LyricsResolver(Mock(search=Mock(return_value=[first])))
+        resolver.genius = Mock(search=Mock(return_value=[]))
+        resolver.ovh = Mock(search=Mock(return_value=[]))
+
+        def slow(*args, **kwargs):
+            released.wait(3)
+            return [later]
+
+        resolver.rerura = Mock(search=slow)
+        with ThreadPoolExecutor() as worker:
+            result = worker.submit(resolver.search_sources, 'Artist', 'Song',
+                                   progress=lambda texts: started.set() if first in texts else None)
+            try:
+                self.assertTrue(started.wait(2))
+                self.assertFalse(result.done())
+            finally:
+                released.set()
+            self.assertEqual(result.result(3), [later, first])
+        resolver.pool.shutdown()
+
+    def test_vk_reads_lyrics_id_from_the_exact_track(self):
+        row = {'url': 'https://vk.ru/audio-123_456', 'source': 'VK', 'title': 'Test Artist — Test Song'}
+        with patch('yt_dlp.YoutubeDL'), patch('vk_session.attach_vk_session', return_value=True), \
+                patch('vk_web_api.web_audio_record', return_value={'lyrics_id': 12}) as details, \
+                patch('vk_web_api.web_audio_lyrics', return_value={'text': 'Строка для теста'}) as lyrics:
+            records = VKLyricsProvider().search(row, {'vk_auth': 'firefox'})
+        self.assertEqual(details.call_args.args[-1], '-123_456')
+        self.assertEqual(lyrics.call_args.args[-2:], ('-123_456', '12'))
+        self.assertEqual(records[0]['plainLyrics'], 'Строка для теста')

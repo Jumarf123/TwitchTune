@@ -430,6 +430,9 @@ test('opt-in audio, draft recovery after a process crash, and a shareable result
     assert.equal(recovered.now.id, id);
     assert.equal(recovered.player.playing, false);
     assert.equal(recovered.player.position, 3400);
+    assert.equal(recovered.drafts[id]?.comment, 'Черновик до сбоя');
+    await page.waitForFunction(() => [...document.querySelectorAll('textarea')].some(
+      (field) => field.value === 'Черновик до сбоя'));
     assert.equal(await review.getByRole('textbox', { name: 'Комментарий', exact: true }).inputValue(), 'Черновик до сбоя');
     assert.equal(await review.getByRole('button', { name: 'Мелодия: 5', exact: true }).getAttribute('aria-pressed'), 'true');
     await player.getByRole('button', { name: 'Воспроизвести', exact: true }).click();

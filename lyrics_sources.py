@@ -13,15 +13,25 @@ from urllib.parse import urlparse,urlencode,quote
 from difflib import SequenceMatcher
 import requests
 from lyrics import LyricsError,plain_text,normalized,song_query
+from lyrics_rerura import rerura_matches
+from network_route import youtube_network_options
+
+
+class Silent:
+    def debug(self,*_): pass
+    def warning(self,*_): pass
+    def error(self,*_): pass
 
 
 class GeniusHTML(HTMLParser):
     VOID={'br','img','input','hr','meta','link','source','wbr','area','base','embed','param','track','col'}
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.stack=[];self.parts=[]
+        self.stack=[];self.parts=[];self.title=[]
     def handle_starttag(self,tag,attrs):
         attrs=dict(attrs)
+        if tag == 'meta' and attrs.get('property') == 'og:title':
+            self.title.append(attrs.get('content') or '')
         active=self.stack[-1][1] if self.stack else False
         skip=self.stack[-1][2] if self.stack else False
         active=active or attrs.get('data-lyrics-container')=='true' or 'lyrics' in attrs.get('class','').split()
@@ -40,6 +50,7 @@ class GeniusHTML(HTMLParser):
                 del self.stack[index:];break
     def handle_data(self,text):
         if self.stack and self.stack[-1][1] and not self.stack[-1][2]:self.parts.append(text)
+        if self.stack and self.stack[-1][0] == 'title':self.title.append(text)
     def text(self):
         text=plain_text({'plainLyrics':''.join(self.parts)})
         text=re.sub(r'\n{3,}','\n\n',text)
@@ -48,8 +59,15 @@ class GeniusHTML(HTMLParser):
 
 def genius_url(url):
     if not isinstance(url,str):return ''
-    parsed=urlparse(url)
-    return url if parsed.scheme=='https' and parsed.hostname in ('genius.com','www.genius.com') and not parsed.username and not parsed.password and parsed.path.endswith('-lyrics') else ''
+    try:
+        parsed=urlparse(url)
+        if (parsed.scheme=='https' and parsed.hostname in ('genius.com','www.genius.com')
+                and not parsed.username and not parsed.password and parsed.port in (None,443)
+                and re.fullmatch(r'/[^/\\\s]{1,350}-lyrics', parsed.path.rstrip('/'))):
+            return 'https://genius.com'+parsed.path.rstrip('/')
+    except ValueError:
+        pass
+    return ''
 
 
 # Genius often adds an English title in parentheses to a Russian original.
@@ -167,6 +185,18 @@ class GeniusProvider:
                                     duration=0,plainLyrics=text,source='Genius',sourceUrl=url))
         return results
 
+    def page(self, url, artist, title, *, cancelled=lambda: False):
+        if not (url := genius_url(url)) or cancelled():
+            return None
+        parser = GeniusHTML()
+        parser.feed(self.fetch(url, cancelled=cancelled))
+        text = parser.text()
+        label = ' '.join(parser.title) or urlparse(url).path
+        if text and rerura_matches(label, artist, title) and not cancelled():
+            return dict(id='genius:'+url, artistName=artist, trackName=title, duration=0,
+                        plainLyrics=text, source='Genius', sourceUrl=url)
+        return None
+
 
 class LyricsOvhProvider:
     def __init__(self):self.blocked_until=0
@@ -209,13 +239,10 @@ class YandexLyricsProvider:
         from yt_dlp import YoutubeDL
         from yt_dlp.networking import Request
         from yt_dlp_plugins.extractor.yandex_music_v2 import _api_headers
-        class Silent:
-            def debug(self,*_):pass
-            def warning(self,*_):pass
-            def error(self,*_):pass
         try:
             ident,canonical=yandex_reference(row['url'])
-            with YoutubeDL({'quiet':True,'no_warnings':True,'socket_timeout':7,'logger':Silent()},auto_init=False) as ydl:
+            with YoutubeDL({'quiet':True,'no_warnings':True,'socket_timeout':7,'logger':Silent(),
+                            **youtube_network_options(canonical)},auto_init=False) as ydl:
                 attach_session(ydl,settings)
                 def read(url):
                     if cancelled():return ''
@@ -251,3 +278,60 @@ class YandexLyricsProvider:
         except Exception:
             # No cookie details, signed URLs or raw account errors leave this source.
             raise LyricsError('Текст Яндекса недоступен для выбранного входа.') from None
+
+
+def vk_lyrics_text(record):
+    if not isinstance(record, dict):
+        return ''
+    value = record.get('text') or record.get('lyrics') or record.get('lines')
+    if isinstance(value, dict):
+        value = value.get('text') or value.get('lines')
+    if isinstance(value, list):
+        parts = []
+        for line in value[:2000]:
+            if isinstance(line, dict):
+                line = line.get('text') or line.get('line')
+            if isinstance(line, str):
+                parts.append(line)
+        value = '\n'.join(parts)
+    return plain_text({'plainLyrics': value})[:60_000]
+
+
+class VKLyricsProvider:
+    def search(self, row, settings, *, cancelled=lambda: False):
+        if row.get('source') != 'VK' or cancelled():
+            return []
+        from yt_dlp import YoutubeDL
+        from vk_audio import TwitchTuneVKAudioIE, vk_audio_id, vk_audio_url
+        from vk_records import AudioPage
+        from vk_session import attach_vk_session
+        from vk_web_api import web_audio_lyrics, web_audio_record
+
+        source = vk_audio_url(row.get('url') or '')
+        ident = vk_audio_id(source) if source else ''
+        if not ident:
+            return []
+        try:
+            with YoutubeDL({'quiet':True,'no_warnings':True,'socket_timeout':5,'logger':Silent(),
+                            **youtube_network_options(source)}, auto_init=False) as ydl:
+                extractor = TwitchTuneVKAudioIE(ydl, cancelled)
+                attached = settings.get('vk_auth') and attach_vk_session(ydl, settings)
+                if attached:
+                    record = web_audio_record(extractor, source, ident)
+                else:
+                    page = AudioPage()
+                    html = extractor._download_webpage(source, ident)
+                    page.feed(html[:2_000_000])
+                    record = next((item for item in page.records
+                                   if f"{item['owner_id']}_{item['id']}" == ident), {})
+                text = vk_lyrics_text(record)
+                lyrics_id = str(record.get('lyrics_id') or record.get('lyricsId') or '')
+                if not text and attached and re.fullmatch(r'[1-9]\d{0,15}', lyrics_id) and not cancelled():
+                    text = vk_lyrics_text(web_audio_lyrics(extractor, ident, lyrics_id))
+            if not text or cancelled():
+                return []
+            artist, title = song_query(row)
+            return [dict(id='vk:'+ident, trackName=title, artistName=artist, duration=row.get('duration') or 0,
+                         plainLyrics=text, source='VK Музыка', sourceUrl=source)]
+        except Exception:
+            raise LyricsError('VK Музыка не выдала текст этой записи.') from None

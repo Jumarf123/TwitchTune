@@ -168,6 +168,10 @@ function App() {
     setLyricsRow(row);
     action('lyrics-open', { id: row.id });
   }
+  function closeLyrics() {
+    action('lyrics-close', { id: lyricsRow.id });
+    setLyricsRow(null);
+  }
 
   async function upload(files, viewer) {
     if (!files.length || uploading) return;
@@ -259,7 +263,8 @@ function App() {
       {state.log.length ? <pre className="event-log">{state.log.join('\n')}</pre> :
         <Empty icon={Terminal} title="Событий пока нет" />}
     </Modal>}
-    {lyricsRow && <Lyrics key={lyricsRow.id} row={lyricsRow} data={state.lyrics} action={action} onClose={() => setLyricsRow(null)} />}
+    {lyricsRow && <Lyrics key={lyricsRow.id} row={lyricsRow} data={state.lyrics} action={action}
+      gemini={state.gemini} onClose={closeLyrics} onConfigure={() => { closeLyrics(); openPage('settings'); }} />}
     {resultRow && state.preferences.shareCards &&
       <ResultCard key={resultRow.id} row={resultRow} criteria={state.criteria} theme={themes[theme]}
         onClose={() => setResultRow(null)} />}

@@ -1093,7 +1093,8 @@ class Main(QMainWindow):
                 self.lyrics_button.setEnabled(True)
                 self.lyrics_button.setToolTip(str(error))
         def lookup():
-            return self.lyrics_resolver.search(artist, title, row.get('duration', 0), row=row, cancelled=lambda: not active())
+            search = self.lyrics_resolver.search_sources if getattr(self, 'web_runtime', False) else self.lyrics_resolver.search
+            return search(artist, title, row.get('duration', 0), row=row, cancelled=lambda: not active())
         self.run_async(lookup, found, failed)
 
     def show_lyrics(self):

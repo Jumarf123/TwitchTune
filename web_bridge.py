@@ -16,6 +16,8 @@ from audio_visualizer import BANDS
 from browser_session import SESSION_BROWSERS
 from recording_identity import mp3_recording_hash, recording_keys
 from lyrics import LyricsError, exact_match, plain_text, song_query
+from lyrics_gemini import MODELS, find_lyrics_links, get_gemini_key, lyric_link, save_gemini_key
+from lyrics_rerura import ROOT as RERURA_URL, ReruraVerificationRequired
 from media import recover_soundcloud_artist, soundcloud_lyrics
 from soundcloud_text import lyrics_record
 from ratings import BEAT_CRITERIA, CRITERIA, beat_details, details
@@ -74,19 +76,30 @@ def lyrics_view(row, records, artist, title):
     for record in records:
         text = plain_text(record)
         instrumental = record.get('instrumental') is True
-        if not text and not instrumental:
+        if not text and not instrumental and not record.get('needsVerification'):
             continue
         source = record.get('source', 'LRCLIB')
         selected.append({
+            'key': '|'.join(str(part or '') for part in (source, record.get('sourceUrl') or record.get('id'),
+                                                          record.get('artistName'), record.get('trackName'))),
             'artistName': record.get('artistName', ''), 'trackName': record.get('trackName', ''),
             'albumName': record.get('albumName', ''), 'duration': record.get('duration', 0),
             'source': source, 'sourceUrl': record.get('sourceUrl', ''), 'plainLyrics': text,
             'instrumental': instrumental, 'cachedCopy': bool(record.get('cachedCopy')),
+            'needsVerification': bool(record.get('needsVerification')),
             'descriptionFallback': bool(record.get('descriptionFallback')),
-            'recommended': (source in ('Вручную', 'От зрителя', 'SoundCloud', 'Яндекс Музыка')
+            'recommended': (source in ('Вручную', 'От зрителя', 'SoundCloud', 'Яндекс Музыка', 'VK Музыка')
                             or exact_match(record, artist, title, row.get('duration', 0))),
         })
     return selected
+
+
+def merge_lyrics(*groups):
+    result = {}
+    for records in groups:
+        for record in records:
+            result.setdefault(record['key'], record)
+    return list(result.values())
 
 
 class WebMain(Main):
@@ -182,6 +195,8 @@ class WebBridge(QObject):
         self.lyrics_revision = 0
         self.verification = None
         self.genius_browser_profile = None
+        self.rerura_browser_profile = None
+        self.gemini_configured = bool(get_gemini_key())
         application.aboutToQuit.connect(self.close_verification)
         self.state = {}
         self.revision = 0
@@ -273,6 +288,8 @@ class WebBridge(QObject):
             },
             'log': main.log.toPlainText().splitlines()[-120:],
             'settings': controls, 'musicSettings': music, 'dialog': dialog, 'telegram': telegram, 'telegramPaused': TELEGRAM_PAUSED,
+            'network': {'ruRunning': bool(getattr(main, 'network_route', None) and main.network_route.running)},
+            'gemini': {'configured': self.gemini_configured, 'models': MODELS},
             'preferences': {'theme': theme if theme in THEMES else DEFAULT_THEME,
                             'motion': motion if motion in ('soft', 'static', 'off') else 'soft',
                             'scene': scene if scene in SCENES else DEFAULT_SCENE,
@@ -375,7 +392,7 @@ class WebBridge(QObject):
             return
         try:
             self.execute(data['action'], data)
-        except (ValueError, TypeError, KeyError, IndexError) as exc:
+        except (ValueError, TypeError, KeyError, IndexError, LyricsError) as exc:
             self.notify(exc, 'error')
         except Exception:
             logging.exception('Ошибка команды TwitchTune Web')
@@ -447,6 +464,15 @@ class WebBridge(QObject):
                 main.volume.setValue(value)
         elif action == 'prefs':
             self.save_preferences(data)
+        elif action == 'gemini-key':
+            key = data.get('key')
+            if data.get('remove') is True:
+                self.gemini_configured = save_gemini_key('')
+            elif isinstance(key, str) and key.strip():
+                self.gemini_configured = save_gemini_key(key)
+            else:
+                raise ValueError('Вставь ключ Gemini.')
+            self.notify('Ключ Gemini сохранён' if self.gemini_configured else 'Ключ Gemini удалён')
         elif action == 'profile':
             self.profile_key = str(ident)[:240]
         elif action == 'vip':
@@ -566,7 +592,11 @@ class WebBridge(QObject):
         row = self.main.store.get(ident) if isinstance(ident, str) else None
         if not row:
             raise ValueError('Запись не найдена.')
-        if action == 'lyrics-save':
+        if action == 'lyrics-close':
+            if self.lyrics and self.lyrics['id'] == ident:
+                self.lyrics = None
+                self.close_verification()
+        elif action == 'lyrics-save':
             value = str(data.get('text', '')).strip()
             if len(value) > 100000:
                 raise ValueError('Текст длиннее 100 000 символов.')
@@ -584,6 +614,14 @@ class WebBridge(QObject):
                                str(data.get('title', ''))[:300], force=True)
         elif action == 'lyrics-verify':
             self.verify_lyrics(row, data)
+        elif action == 'lyrics-ai':
+            self.search_ai_lyrics(row, data)
+        elif action == 'lyrics-ai-open':
+            choices = (self.lyrics.get('ai') or {}).get('choices', []) if self.lyrics and self.lyrics['id'] == ident else []
+            choice = next((choice for choice in choices if choice['url'] == data.get('url')), None)
+            if not choice:
+                raise ValueError('Этой ссылки нет среди результатов Gemini.')
+            self.load_ai_lyrics(row, choice)
         else:
             raise ValueError('Действие недоступно.')
 
@@ -601,8 +639,9 @@ class WebBridge(QObject):
         self.lyrics = {'id': row['id'], 'artist': artist, 'title': title or row['title'],
                        'manual': row.get('manual_lyrics') or '',
                        'records': lyrics_view(row, records, artist, title), 'error': '',
-                       'loading': False, 'generation': self.next_lyrics_revision()}
-        if not records and row.get('submitted_lyrics') is None and title:
+                       'loading': False, 'generation': self.next_lyrics_revision(), 'ai': None,
+                       'preferred': ''}
+        if row.get('submitted_lyrics') != '' and title:
             self.search_lyrics(row, artist, title, force=False)
 
     def next_lyrics_revision(self):
@@ -613,15 +652,18 @@ class WebBridge(QObject):
         if not title.strip():
             raise ValueError('Укажи название песни.')
         generation = self.next_lyrics_revision()
-        self.lyrics = dict(self.lyrics, loading=True, generation=generation, error='')
+        self.lyrics = dict(self.lyrics, artist=artist, title=title, loading=True, generation=generation, error='')
 
         def active():
             return self.lyrics and self.lyrics['id'] == row['id'] and self.lyrics['generation'] == generation and not self.main.closing
 
-        def update(records=None, error=''):
+        def update(records=None, error='', complete=True):
             if active():
-                self.lyrics = dict(self.lyrics, loading=False, error=error,
-                                   records=records if records is not None else self.lyrics['records'])
+                current = self.lyrics['records']
+                pinned = [record for record in current if record['source'] in ('Вручную', 'От зрителя')
+                          or record['key'] == self.lyrics.get('preferred')]
+                self.lyrics = dict(self.lyrics, loading=not complete, error=error,
+                                   records=merge_lyrics(pinned, records) if records else current)
                 self.publish()
 
         def lookup():
@@ -630,8 +672,12 @@ class WebBridge(QObject):
             performer = artist or (recover_soundcloud_artist(self.main.store, row, cancelled) if soundcloud else '')
             error = None
             try:
-                result = self.main.lyrics_resolver.search(performer, title, row.get('duration', 0), row=row, force=force,
-                                                          cancelled=cancelled)
+                def progress(records):
+                    data = lyrics_view(row, records, performer, title)
+                    self.main.incoming.emit('callback', (lambda results: update(results, complete=False), data))
+
+                result = self.main.lyrics_resolver.search_sources(performer, title, row.get('duration', 0),
+                    row=row, force=force, cancelled=cancelled, progress=progress)
             except LyricsError as exc:
                 error, result = exc, []
             if soundcloud and not any(plain_text(record) or record.get('instrumental') for record in result):
@@ -644,40 +690,122 @@ class WebBridge(QObject):
 
         self.main.run_async(lookup, update, lambda error: update(error=error))
 
+    def search_ai_lyrics(self, row, data):
+        if not self.lyrics or self.lyrics['id'] != row['id']:
+            self.open_lyrics(row)
+        if (self.lyrics.get('ai') or {}).get('loading'):
+            return
+        key = get_gemini_key()
+        if not key:
+            raise ValueError('Обнови ключ Gemini в настройках TwitchTune.')
+        artist = str(data.get('artist', self.lyrics['artist']))[:300].strip()
+        title = str(data.get('title', self.lyrics['title']))[:300].strip()
+        generation = self.next_lyrics_revision()
+        self.lyrics = dict(self.lyrics, ai={'id': generation, 'artist': artist, 'title': title, 'model': MODELS[0],
+                                           'choices': [], 'loading': True, 'error': ''})
+
+        def active():
+            return (self.lyrics and self.lyrics['id'] == row['id'] and not self.main.closing
+                    and (self.lyrics.get('ai') or {}).get('id') == generation)
+
+        def update_model(model):
+            if active():
+                self.lyrics = dict(self.lyrics, ai=dict(self.lyrics['ai'], model=model))
+                self.publish()
+
+        def using(model):
+            self.main.incoming.emit('callback', (update_model, model))
+
+        def done(choices=None, error=''):
+            if not active():
+                return
+            selected = choices or []
+            self.lyrics = dict(self.lyrics, ai=dict(self.lyrics['ai'], loading=False, choices=selected,
+                error=error or ('' if selected else 'Gemini не нашёл прямых ссылок на эту песню.')))
+            if len(selected) == 1:
+                self.load_ai_lyrics(row, selected[0])
+            self.publish()
+
+        self.main.run_async(lambda: find_lyrics_links(key, artist, title, cancelled=lambda: not active(), using=using),
+                            done, lambda error: done(error=str(error)))
+
+    def load_ai_lyrics(self, row, choice):
+        ai = self.lyrics['ai']
+        if ai.get('opening'):
+            return
+        self.lyrics = dict(self.lyrics, ai=dict(ai, opening=choice['url'], error=''))
+        provider = self.main.lyrics_resolver.genius if choice['source'] == 'Genius' else self.main.lyrics_resolver.rerura
+
+        def active():
+            return self.lyrics and self.lyrics['id'] == row['id'] and (self.lyrics.get('ai') or {}).get('id') == ai['id']
+
+        def done(record=None, verification=False, error=''):
+            if active():
+                self.lyrics = dict(self.lyrics, ai=dict(self.lyrics['ai'], opening='', error=error))
+                if verification:
+                    self.verify_lyrics(row, dict(choice, artist=ai['artist'], title=ai['title'], exact=True))
+                elif record:
+                    self.use_lyrics(row, record, ai['artist'], ai['title'])
+                self.publish()
+
+        def lookup():
+            try:
+                record = provider.page(choice['url'], ai['artist'], ai['title'], cancelled=lambda: not active())
+                return record, False, '' if record else 'Страница не содержит текст выбранной версии песни.'
+            except ReruraVerificationRequired:
+                return None, True, ''
+            except LyricsError as error:
+                if choice['source'] == 'Genius':
+                    return None, True, ''
+                return None, False, str(error)
+
+        self.main.run_async(lookup, lambda result: done(*result), lambda error: done(error=str(error)))
+
+    def use_lyrics(self, row, record, artist, title):
+        records = lyrics_view(row, [record], artist, title)
+        if records:
+            self.lyrics = dict(self.lyrics, records=merge_lyrics(records, self.lyrics['records']),
+                               preferred=records[0]['key'], error='')
+
     def close_verification(self):
         if self.verification:
             self.verification.close()
             self.verification = None
 
     def verify_lyrics(self, row, data):
-        from web_verification import GeniusVerification, genius_profile
+        from web_verification import GeniusVerification, ReruraVerification, genius_profile, rerura_profile
 
         self.close_verification()
-        if self.genius_browser_profile is None:
-            self.genius_browser_profile = genius_profile(APP / 'runtime' / 'genius-browser', self)
         artist, title = song_query(row)
-        query = (str(data.get('artist') or artist)[:300] + ' ' + str(data.get('title') or title)[:300]).strip()
-        url = str(data.get('url') or '')
-        try:
-            parts = urlsplit(url)
-            trusted = parts.scheme == 'https' and parts.netloc in ('genius.com', 'www.genius.com') and parts.path.endswith('-lyrics')
-        except ValueError:
-            trusted = False
-        if not trusted:
-            url = 'https://genius.com/search?' + urlencode({'q': query})
+        artist, title = str(data.get('artist') or artist)[:300], str(data.get('title') or title)[:300]
+        source = 'ReRuRa' if data.get('source') == 'ReRuRa' else 'Genius'
+        choice = lyric_link(data.get('url'))
+        url = choice['url'] if choice and choice['source'] == source else ''
         if not self.lyrics or self.lyrics['id'] != row['id']:
             self.open_lyrics(row)
 
         def receive(link, text):
             if self.lyrics and self.lyrics['id'] == row['id']:
-                record = dict(artistName=artist, trackName=title, plainLyrics=text, source='Genius',
-                              sourceUrl=link, recommended=True)
-                self.lyrics = dict(self.lyrics, records=[record], loading=False, error='',
-                                   generation=self.next_lyrics_revision())
-                self.notify('Текст загружен с Genius')
+                loaded = lyric_link(link)
+                if not loaded or loaded['source'] != source:
+                    return
+                record = dict(artistName=artist, trackName=title, plainLyrics=text, source=source,
+                              sourceUrl=loaded['url'], recommended=True)
+                self.use_lyrics(row, record, artist, title)
+                self.notify('Текст загружен с ' + source)
                 self.publish()
 
-        window = GeniusVerification(url, receive, self.genius_browser_profile)
+        if source == 'ReRuRa':
+            if self.rerura_browser_profile is None:
+                self.rerura_browser_profile = rerura_profile(APP / 'runtime' / 'rerura-browser', self)
+            window = ReruraVerification(url or RERURA_URL + '/', receive, self.rerura_browser_profile, artist, title)
+        else:
+            if self.genius_browser_profile is None:
+                self.genius_browser_profile = genius_profile(APP / 'runtime' / 'genius-browser', self)
+            query = (artist + ' ' + title).strip()
+            url = url or 'https://genius.com/search?' + urlencode({'q': query})
+            window = GeniusVerification(url, receive, self.genius_browser_profile,
+                                       expected=(artist, title) if data.get('exact') is True else None)
         self.verification = window
 
         def forget():

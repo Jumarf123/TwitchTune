@@ -8,6 +8,8 @@ def audio_object(data):
     if isinstance(data,list) and len(data)>=6:
         original=data
         data=dict(zip(('id','owner_id','url','title','performer','duration'),original[:6]))
+        if len(original)>6 and re.fullmatch(r'\d{1,16}',str(original[6])):
+            data['lyrics_id']=original[6]
         if len(original)>13 and isinstance(original[13],str):
             hashes=original[13].split('/')
             if len(hashes)>5:data.update(actionHash=hashes[2],urlHash=hashes[5])

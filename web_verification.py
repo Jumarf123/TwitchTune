@@ -9,6 +9,8 @@ from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QLabel, QMainWindow, QVBoxLayout, QWidget
 from music_sessions import MAX_AGE, read_protected, write_protected
+from lyrics_rerura import HOSTS as RERURA_HOSTS, rerura_host, rerura_matches, rerura_record, rerura_url
+from lyrics import LyricsError
 
 
 def genius_page(url):
@@ -17,16 +19,21 @@ def genius_page(url):
 
 
 class GeniusPage(QWebEnginePage):
+    def __init__(self, profile, parent, allowed=genius_page):
+        super().__init__(profile, parent)
+        self.allowed = allowed
+
     def acceptNavigationRequest(self, url, kind, main_frame):
-        return not main_frame or url.toString() == 'about:blank' or genius_page(url.toString())
+        return not main_frame or url.toString() == 'about:blank' or self.allowed(url.toString())
 
 
 class GeniusCookieMirror(QObject):
     """Retain session cookies even when Chromium drops them during shutdown."""
-    def __init__(self, profile, directory):
+    def __init__(self, profile, directory, hosts=('genius.com', 'www.genius.com'), file='genius.dpapi'):
         super().__init__(profile)
         self.store = profile.cookieStore()
-        self.path = directory / 'genius.dpapi'
+        self.path = directory / file
+        self.hosts = hosts
         self.cookies = self.read()
         self.pending = set(self.cookies)
         self.callbacks = []
@@ -38,10 +45,9 @@ class GeniusCookieMirror(QObject):
         self.store.cookieAdded.connect(self.add)
         self.store.cookieRemoved.connect(self.remove)
 
-    @staticmethod
-    def key(cookie):
+    def key(self, cookie):
         domain = cookie.domain().lower().lstrip('.')
-        if domain in ('genius.com', 'www.genius.com'):
+        if domain in self.hosts:
             expires = cookie.expirationDate()
             if not expires.isValid() or expires > QDateTime.currentDateTimeUtc():
                 return domain, cookie.path(), bytes(cookie.name())
@@ -110,30 +116,42 @@ class GeniusCookieMirror(QObject):
 
 
 def genius_profile(directory, parent=None):
-    profile = QWebEngineProfile('TwitchTuneGenius', parent)
+    return lyrics_profile('Genius', directory, parent, ('genius.com', 'www.genius.com'))
+
+
+def rerura_profile(directory, parent=None):
+    return lyrics_profile('ReRuRa', directory, parent, RERURA_HOSTS)
+
+
+def lyrics_profile(site, directory, parent, hosts):
+    profile = QWebEngineProfile('TwitchTune' + site, parent)
     profile.setPersistentStoragePath(str(directory / 'storage'))
     profile.setCachePath(str(directory / 'cache'))
     profile.setPersistentCookiesPolicy(QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies)
-    profile.session_mirror = GeniusCookieMirror(profile, directory)
+    profile.session_mirror = GeniusCookieMirror(profile, directory, hosts, site.lower() + '.dpapi')
     return profile
 
 
 class GeniusVerification(QMainWindow):
-    def __init__(self, url, receive, profile):
+    site = 'Genius'
+    allowed = staticmethod(genius_page)
+
+    def __init__(self, url, receive, profile, expected=None):
         super().__init__()
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.receive = receive
+        self.expected = expected
         self.reading = False
         self.closed = False
         self.mirror = profile.session_mirror
-        self.setWindowTitle('TwitchTune · Genius')
+        self.setWindowTitle('TwitchTune · ' + self.site)
         self.resize(980, 760)
         self.view = QWebEngineView(self)
-        self.page = GeniusPage(profile, self.view)
+        self.page = GeniusPage(profile, self.view, self.allowed)
         self.view.setPage(self.page)
         body = QWidget(self)
         layout = QVBoxLayout(body)
-        hint = QLabel('Открой нужную песню. Если Genius запросит проверку, пройди её здесь. Сессия сохранится для следующих открытий.')
+        hint = QLabel('Открой нужную песню. Если сайт запросит проверку, пройди её здесь. Сессия сохранится для следующих открытий.')
         hint.setWordWrap(True)
         layout.addWidget(hint)
         layout.addWidget(self.view, 1)
@@ -162,12 +180,17 @@ class GeniusVerification(QMainWindow):
             return
         self.reading = True
         self.page.runJavaScript(
-            """Array.from(document.querySelectorAll('[data-lyrics-container="true"]'))
-                    .map(node => node.innerText.trim()).filter(Boolean).join('\\n\\n').slice(0, 100000)""",
+            """({title: document.querySelector('meta[property="og:title"]')?.content || document.title,
+                 text: Array.from(document.querySelectorAll('[data-lyrics-container="true"]'))
+                    .map(node => node.innerText.trim()).filter(Boolean).join('\\n\\n').slice(0, 100000)})""",
             lambda value: self.finish_read(url, value))
 
     def finish_read(self, url, value):
         self.reading = False
+        if isinstance(value, dict):
+            if self.expected and not rerura_matches(value.get('title') or '', *self.expected):
+                return
+            value = value.get('text')
         if self.isVisible() and url == self.view.url().toString() and isinstance(value, str) and value.strip():
             self.receive(url, value.strip())
             self.close()
@@ -178,3 +201,32 @@ class GeniusVerification(QMainWindow):
         self.mirror.flush()
         self.view.stop()
         super().closeEvent(event)
+
+
+class ReruraVerification(GeniusVerification):
+    site = 'ReRuRa'
+    allowed = staticmethod(rerura_host)
+
+    def __init__(self, url, receive, profile, artist, title):
+        self.artist, self.title = artist, title
+        super().__init__(url, receive, profile)
+
+    def read(self):
+        raw = self.view.url().toString()
+        url = rerura_url(raw)
+        if self.reading or not url:
+            return
+        self.reading = True
+
+        def receive(html):
+            self.reading = False
+            if self.closed or raw != self.view.url().toString() or not isinstance(html, str):
+                return
+            try:
+                record = rerura_record(url, html[:1_500_000], self.artist, self.title)
+            except LyricsError:
+                return
+            if record:
+                self.finish_read(raw, record['plainLyrics'])
+
+        self.page.toHtml(receive)

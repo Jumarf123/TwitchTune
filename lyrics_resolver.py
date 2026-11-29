@@ -3,8 +3,22 @@ import threading
 import time
 import json
 from collections import OrderedDict
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from lyrics import LyricsError,exact_match,normalized,song_query,plain_text
-from lyrics_sources import GeniusProvider,YandexLyricsProvider,LyricsOvhProvider
+from lyrics_rerura import ReruraProvider
+from lyrics_sources import GeniusProvider,YandexLyricsProvider,LyricsOvhProvider,VKLyricsProvider
+
+
+def combine_records(*groups):
+    unique = {}
+    for records in groups:
+        for record in records:
+            identity = (record.get('source') or 'LRCLIB', record.get('sourceUrl') or record.get('id') or
+                        (record.get('artistName'), record.get('trackName'), record.get('plainLyrics')))
+            previous = unique.get(identity)
+            if not previous or previous.get('needsVerification') and plain_text(record):
+                unique[identity] = record
+    return list(unique.values())
 
 
 class LyricsResolver:
@@ -12,6 +26,85 @@ class LyricsResolver:
         self.lrclib=lrclib;self.settings=settings
         self.genius=GeniusProvider();self.yandex=YandexLyricsProvider();self.ovh=LyricsOvhProvider();self.store=store
         self.cache=OrderedDict();self.lock=threading.Lock()
+        self.rerura=ReruraProvider();self.vk=VKLyricsProvider()
+        self.source_lock=threading.Lock();self.scans=OrderedDict()
+        self.pool=ThreadPoolExecutor(max_workers=8, thread_name_prefix='lyrics')
+
+    def search_sources(self, artist, title, duration=0, *, row=None, force=False,
+                       cancelled=lambda:False, progress=lambda _: None):
+        row = row or {}
+        artist, title = song_query({'artist': artist, 'track': title})
+        if not title:
+            raise LyricsError('Укажи название песни.')
+        exact = tuple(map(normalized, (artist, title))) == tuple(map(normalized, song_query(row)))
+        native = row.get('source') if exact and row.get('source') in ('VK', 'Яндекс Музыка') else ''
+        context = row.get('url', '') if native or not artist else ''
+        key = json.dumps(('sources-v1', context, normalized(artist), normalized(title), round(duration or 0)),
+                         ensure_ascii=False)
+        if cancelled():
+            return []
+        try:
+            saved = self.store.lyrics_cache_read(key) if self.store else []
+        except Exception:
+            saved = []
+        saved = [dict(record, cachedCopy=True) for record in saved]
+        if saved:
+            progress(saved)
+            if not force:
+                return saved
+        with self.source_lock:
+            scan = self.scans.get(key)
+            if not scan or scan[0] < time.monotonic() or force and all(f.done() for f in scan[2]):
+                deadline = time.monotonic() + 15
+                expired = lambda: time.monotonic() >= deadline
+                settings = self.settings()
+                tasks = []
+                if native == 'Яндекс Музыка':
+                    tasks.append(('Яндекс Музыка', lambda: self.yandex.search(row, settings, cancelled=expired)))
+                elif native == 'VK':
+                    tasks.append(('VK Музыка', lambda: self.vk.search(row, settings, cancelled=expired)))
+                tasks.extend([
+                    ('ReRuRa', lambda: self.rerura.search(artist,title,duration,cancelled=expired)),
+                    ('LRCLIB', lambda: self.lrclib.search(artist,title,duration,force=force,cancelled=expired)),
+                    ('Genius', lambda: self.genius.search(artist,title,duration,cancelled=expired)),
+                    ('Lyrics.ovh', lambda: self.ovh.search(artist,title,duration,cancelled=expired)),
+                ])
+                jobs = {self.pool.submit(run): (index, name) for index, (name, run) in enumerate(tasks)}
+                scan = self.scans[key] = (deadline + 25, deadline, jobs)
+                while len(self.scans) > 32:
+                    self.scans.popitem(last=False)
+            self.scans.move_to_end(key)
+        _, deadline, jobs = scan
+        pending = set(jobs)
+        groups = {}
+        failures = []
+        results = saved
+        while pending and not cancelled():
+            completed, pending = wait(pending, timeout=max(0, min(.14, deadline-time.monotonic())),
+                                      return_when=FIRST_COMPLETED)
+            for future in completed:
+                priority, name = jobs[future]
+                try:
+                    groups[priority] = future.result()
+                except Exception:
+                    failures.append(name)
+            if completed:
+                results = combine_records(*(groups[i] for i in sorted(groups)), saved)
+                if results and not cancelled():
+                    progress(results)
+            if time.monotonic() >= deadline:
+                failures.extend(jobs[future][1] for future in pending)
+                break
+        if cancelled():
+            return []
+        if results and self.store and any(plain_text(record) and not record.get('cachedCopy') for record in results):
+            try:
+                self.store.lyrics_cache_write(key, results)
+            except Exception:
+                pass
+        if not results and failures:
+            raise LyricsError('Текст не найден. Временно недоступны ' + ', '.join(dict.fromkeys(failures)) + '.')
+        return results
     def search(self,artist,title,duration=0,*,row=None,force=False,cancelled=lambda:False):
         if not title.strip():raise LyricsError('Укажи название песни.')
         row=row or {}

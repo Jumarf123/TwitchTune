@@ -6,6 +6,11 @@ import sys
 import threading
 import webbrowser
 
+from network_route import routed_network, run_network_worker
+
+if __name__ == '__main__' and len(sys.argv) == 3 and sys.argv[1] == '--network-worker':
+    sys.exit(run_network_worker(sys.argv[2]))
+
 BUNDLE_ROOT = Path(__file__).resolve().parent
 if getattr(sys, 'frozen', False):
     bundled_tools = BUNDLE_ROOT / 'ffmpeg'
@@ -49,28 +54,30 @@ def run():
         else:
             print(message, file=sys.stderr)
         return 1
-    main = WebMain(smoke_test=options.smoke_test)
-    main.desktop_executable = os.environ.get('TWITCHTUNE_DESKTOP_EXECUTABLE') if options.desktop else None
-    bridge = WebBridge(application, main)
-    with LocalWebServer(bridge, files, APP, options.port) as server:
-        thread = threading.Thread(target=server.serve_forever, daemon=True, name='TwitchTune Web')
-        thread.start()
-        main.open_browser = lambda: webbrowser.open(server.launch_url)
-        if options.url_file:
-            options.url_file.write_text(server.launch_url, encoding='utf-8')
-        if options.no_browser or options.desktop:
-            if sys.stdout is not None:
-                print(server.launch_url, flush=True)
-        elif not options.start_in_tray or main.background_tray is None:
-            if not main.open_browser():
-                print(server.launch_url, flush=True)
-        if main.background_tray and not options.desktop:
-            main.background_tray.show()
-        try:
-            return application.exec()
-        finally:
-            server.shutdown()
-            instance_lock.close()
+    with routed_network(Path(__file__).resolve()) as network:
+        main = WebMain(smoke_test=options.smoke_test)
+        main.network_route = network
+        main.desktop_executable = os.environ.get('TWITCHTUNE_DESKTOP_EXECUTABLE') if options.desktop else None
+        bridge = WebBridge(application, main)
+        with LocalWebServer(bridge, files, APP, options.port) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True, name='TwitchTune Web')
+            thread.start()
+            main.open_browser = lambda: webbrowser.open(server.launch_url)
+            if options.url_file:
+                options.url_file.write_text(server.launch_url, encoding='utf-8')
+            if options.no_browser or options.desktop:
+                if sys.stdout is not None:
+                    print(server.launch_url, flush=True)
+            elif not options.start_in_tray or main.background_tray is None:
+                if not main.open_browser():
+                    print(server.launch_url, flush=True)
+            if main.background_tray and not options.desktop:
+                main.background_tray.show()
+            try:
+                return application.exec()
+            finally:
+                server.shutdown()
+                instance_lock.close()
 
 
 if __name__ == '__main__':

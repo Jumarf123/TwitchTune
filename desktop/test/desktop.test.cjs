@@ -43,6 +43,8 @@ test('Electron hosts the app, uses the Yandex choice and closes its owned engine
 
     const getState = () => page.evaluate(() => fetch('/api/state').then((response) => response.json()));
     assert.equal((await getState()).preferences.theme, 'green');
+    assert.equal((await getState()).network.ruRunning, true);
+    assert.equal((await getState()).gemini.models.length, 3);
     const getZoom = () => desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getZoomFactor());
     const nativeZoom = (keyCode) => desktop.evaluate(({ BrowserWindow }, keyCode) => {
       const win = BrowserWindow.getAllWindows()[0];

@@ -15,6 +15,7 @@ from soundcloud_text import description_lyrics, description_text, lyrics_record,
 from soundcloud_download import extract_soundcloud
 from vk_audio import extract_vk_audio, vk_audio_url
 from recording_identity import mp3_recording_hash
+from network_route import youtube_network_options
 
 from limits import MAX_TRACK_SECONDS,MAX_TRACK_BYTES
 
@@ -357,6 +358,9 @@ class Downloader:
         vk_settings = dict(getattr(self, 'settings', lambda: {})()) if direct_vk_audio else {}
         direct_soundcloud = row['source']=='SoundCloud' and not row['replacement']
         opts = options(soundcloud=direct_soundcloud)
+        if route := youtube_network_options(url):
+            opts.update(route)
+            opts['hls_prefer_native'] = True
         def checked_filter(info, *, incomplete=False):
             reason = metadata_filter(info, incomplete=incomplete, max_seconds=duration_limit)
             if reason:

@@ -4,6 +4,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 import requests
+from network_route import routed_get
 from PySide6.QtCore import QByteArray, QBuffer, QIODevice, Qt
 from PySide6.QtGui import QImageReader
 
@@ -30,7 +31,7 @@ def download_cover(info, folder, ident, cancelled=lambda: False):
     temporary = path.with_suffix('.tmp')
     try:
         deadline = time.monotonic()+10
-        with requests.get(url, stream=True, timeout=(3, 5)) as response:
+        with routed_get(url, stream=True, timeout=(3, 5)) as response:
             response.raise_for_status()
             if int(response.headers.get('Content-Length') or 0) > MAX_BYTES:
                 return ''

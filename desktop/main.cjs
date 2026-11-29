@@ -24,7 +24,7 @@ async function startEngine() {
   const bootFolder = await mkdtemp(join(tmpdir(), 'twitchtune-desktop-'));
   const ready = join(bootFolder, 'ready.url');
   const engine = app.isPackaged
-    ? join(process.resourcesPath, 'TwitchTuneWeb', 'TwitchTuneWeb.exe')
+    ? join(process.resourcesPath, 'TwitchTuneWeb', 'twitchtune_EU.exe')
     : process.env.TWITCHTUNE_DESKTOP_PYTHON || join(root, '.venv', 'Scripts', 'python.exe');
   const resources = app.isPackaged ? process.resourcesPath : join(root, 'web');
   const args = [

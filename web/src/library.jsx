@@ -271,6 +271,7 @@ export function Albums({ state, action }) {
 
 export function Settings({ state, action, control, musicService, setMusicService }) {
   const { preferences } = state;
+  const [geminiKey, setGeminiKey] = useState('');
   const change = (patch) => action('prefs', patch);
   return <section className="panel library-page settings-page">
     <div className="section-heading"><div><h1>Настройки</h1><p>Плеер, оформление и подключения</p></div></div>
@@ -294,7 +295,28 @@ export function Settings({ state, action, control, musicService, setMusicService
       </label>
       <p className="control-text">У сохранённой оценки появится кнопка для выгрузки PNG и копирования результата.</p>
     </section>
+    <section className="setting-group"><h3>Поиск текстов через Gemini</h3>
+      <form className="control-stack" onSubmit={async (event) => {
+        event.preventDefault();
+        if (await action('gemini-key', { key: geminiKey })) setGeminiKey('');
+      }}>
+        <label className="control-field"><span>Ключ Google AI Studio</span>
+          <input type="password" value={geminiKey} autoComplete="off" spellCheck={false} maxLength={256}
+            placeholder={state.gemini?.configured ? 'Ключ сохранён в Windows' : 'Вставь ключ Gemini'}
+            onChange={(event) => setGeminiKey(event.target.value)} />
+        </label>
+        <div className="control-row">
+          <Button type="submit" disabled={!geminiKey.trim()}>Сохранить ключ</Button>
+          {state.gemini?.configured && <Button kind="danger-text" onClick={() => action('gemini-key', { remove: true })}>
+            Удалить ключ
+          </Button>}
+        </div>
+      </form>
+      <p className="control-text">ИИ-поиск запускается по кнопке в окне текста песни и использует Google Search.</p>
+    </section>
     <section className="setting-group"><h3>Музыкальные сервисы</h3>
+      <p className="control-text">Движок VK и Яндекс Музыки {state.network?.ruRunning ? 'запущен' : 'недоступен'}.
+        Для обхода VPN выбери <code>resources/TwitchTuneWeb/twitchtune_RU.exe</code>.</p>
       <div className="segment music-services" aria-label="Музыкальный сервис">
         <Button aria-pressed={musicService === 'vk'} onClick={() => setMusicService('vk')}>VK Музыка</Button>
         <Button aria-pressed={musicService === 'yandex'} onClick={() => setMusicService('yandex')}>Яндекс Музыка</Button>

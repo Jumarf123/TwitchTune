@@ -5,6 +5,7 @@ from html.parser import HTMLParser
 from urllib.parse import urlparse
 import requests
 from core import parse_link
+from network_route import routed_get
 
 
 class MetadataError(ValueError):
@@ -104,7 +105,7 @@ def yandex_metadata(url):
     headers = {'User-Agent': 'TwitchTune/0.7', 'Accept': 'application/json'}
     failure = 'Яндекс не отдал название трека.'
     try:
-        response = requests.get('https://api.music.yandex.net/tracks/' + ident, headers=headers, timeout=(5, 8))
+        response = routed_get('https://api.music.yandex.net/tracks/' + ident, headers=headers, timeout=(5, 8))
         if response.status_code == 200:
             try:
                 data = response.json()
@@ -123,7 +124,7 @@ def yandex_metadata(url):
     except requests.RequestException:
         failure = 'Не удалось связаться с Яндекс Музыкой.'
     try:
-        response = requests.get(canonical, headers={'User-Agent': headers['User-Agent']}, timeout=(5, 8))
+        response = routed_get(canonical, headers={'User-Agent': headers['User-Agent']}, timeout=(5, 8))
         if response.status_code == 200:
             metadata = page_metadata(response.text[:2_000_000])
             if metadata:

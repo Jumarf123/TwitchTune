@@ -9,6 +9,7 @@ from yt_dlp import YoutubeDL
 from core import parse_link, soundcloud_share_link
 from soundcloud_download import canonical_soundcloud, resolve_soundcloud, SoundCloudError, failure_kind
 from yt_dlp.utils import DownloadError
+from network_route import routed_get, youtube_network_options
 from source_metadata import yandex_record
 from spotify_support import EmbedData
 
@@ -61,7 +62,7 @@ def catalog(text, cancelled=lambda: False, settings=None):
     if source == 'Яндекс Музыка':
         ident = url.rsplit('/', 1)[-1]
         try:
-            response = requests.get('https://api.music.yandex.net/albums/' + ident + '/with-tracks',
+            response = routed_get('https://api.music.yandex.net/albums/' + ident + '/with-tracks',
                                     headers={'User-Agent': 'TwitchTune/1.0'}, timeout=(5, 15))
             response.raise_for_status()
             album = response.json().get('result') or {}
@@ -74,6 +75,7 @@ def catalog(text, cancelled=lambda: False, settings=None):
             from yandex_direct import attach_session
             from yt_dlp_plugins.extractor.yandex_music_v2 import YandexMusicAlbumIE
             opts=options();opts.update(noplaylist=False,extract_flat=True,skip_download=True,playlistend=101)
+            opts.update(youtube_network_options(url))
             with YoutubeDL(opts) as ydl:
                 if settings and settings.get('yandex_auth'):attach_session(ydl,settings)
                 ydl.add_info_extractor(YandexMusicAlbumIE())
