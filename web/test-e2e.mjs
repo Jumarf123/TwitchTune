@@ -266,11 +266,36 @@ test('production browser: import, playback, original review, beat, lyrics, histo
     const original = [...scoredState.queue, ...scoredState.history].find((row) => row.title === 'Сигнал');
     assert.equal(original.review.version, 1);
     assert.equal(original.review.text_enabled, false);
+    await page.setViewportSize({ width: 760, height: 465 });
+    const streamToggle = page.getByRole('button', { name: 'Вид для эфира', exact: true });
+    const inspectStudio = () => page.evaluate(() => {
+      const queue = document.querySelector('.queue-panel').getBoundingClientRect();
+      const review = document.querySelector('.review').getBoundingClientRect();
+      const player = document.querySelector('.player-dock').getBoundingClientRect();
+      const save = document.querySelector('.save-score').getBoundingClientRect();
+      const inputs = document.querySelector('.review-inputs').getBoundingClientRect();
+      const criteria = document.querySelector('.criteria').getBoundingClientRect();
+      return Math.abs(queue.top - review.top) < 2 && queue.right < review.left &&
+        save.bottom <= review.bottom && review.bottom <= player.top && player.bottom <= innerHeight &&
+        criteria.bottom <= inputs.bottom && document.documentElement.scrollWidth <= innerWidth;
+    });
+    assert(await inspectStudio());
+    await streamToggle.click();
+    assert.equal(await streamToggle.getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.getByRole('navigation', { name: 'Разделы TwitchTune' }).count(), 0);
+    assert.equal(await page.getByRole('textbox', { name: 'Ссылка на трек' }).count(), 0);
+    assert.equal(await queue().getByRole('button', { name: 'Удалить Ритм', exact: true }).count(), 0);
+    assert.equal(await review().getByRole('textbox', { name: 'Комментарий' }).count(), 0);
+    assert(await inspectStudio());
     if (process.env.TWITCHTUNE_TEST_SCREENSHOT) {
       const dismiss = page.getByRole('button', { name: 'Закрыть уведомление' });
       if (await dismiss.isVisible()) await dismiss.click();
       await page.screenshot({ path: process.env.TWITCHTUNE_TEST_SCREENSHOT });
     }
+    await streamToggle.click();
+    assert.equal(await streamToggle.getAttribute('aria-pressed'), 'false');
+    await page.getByRole('textbox', { name: 'Ссылка на трек' }).waitFor();
+    await page.setViewportSize({ width: 1365, height: 653 });
 
     await beat.click();
     await review().getByText('Грув', { exact: true }).first().waitFor();

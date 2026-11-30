@@ -26,9 +26,11 @@ export function Artwork({ row, className = '' }) {
   </div>;
   const src = '/api/cover/' + encodeURIComponent(row.id);
   const name = trackName(row);
+  const image = <img src={src} alt="" loading="lazy" onError={() => setFailed(true)} />;
+  if (!open) return <div className={classes}>{image}</div>;
   return <button type="button" className={classes} aria-label={'Открыть обложку «' + name + '»'}
     aria-haspopup="dialog" title="Открыть обложку" onClick={() => open({ src, name })}>
-    <img src={src} alt="" loading="lazy" onError={() => setFailed(true)} />
+    {image}
     <ZoomIn className="artwork-zoom" size={15} aria-hidden="true" />
   </button>;
 }

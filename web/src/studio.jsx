@@ -122,7 +122,7 @@ function Timeline({ player, action }) {
   </div>;
 }
 
-export function Player({ state, action, showLyrics, spectrum, accent }) {
+export function Player({ state, action, showLyrics, spectrum, accent, streamView }) {
   const { now, player, queue, albumIndex, currentId } = state;
   const playing = player.playing;
   const ready = queue.some((row) => row.playable && row.status === 'Готово');
@@ -136,7 +136,7 @@ export function Player({ state, action, showLyrics, spectrum, accent }) {
             player.restored ? 'Позиция восстановлена' : now ? 'На паузе' : 'Плеер'}
         </span>
         <strong title={now ? trackName(now) : ''}>{now ? trackName(now) : 'Ничего не играет'}</strong>
-        <span title={player.preparationError || undefined}>{player.preparationError ||
+        <span title={!streamView && player.preparationError || undefined}>{!streamView && player.preparationError ||
           (now ? [now.artist, now.viewer && 'от ' + now.viewer].filter(Boolean).join(' · ') :
             player.message || 'Выбери готовую запись в очереди')}</span>
         {now?.album_position > 0 && <span>Трек в альбоме · {albumIndex + 1}</span>}
@@ -159,7 +159,7 @@ export function Player({ state, action, showLyrics, spectrum, accent }) {
     <div className="volume"><Volume2 size={16} aria-hidden="true" />
       <PlayerRange value={player.volume} max={100} label="Громкость" live onCommit={(value) => action('volume', { value })} />
     </div>
-    {now && <div className="player-extra">
+    {now && !streamView && <div className="player-extra">
       <Button icon={BookOpen} kind="secondary" onClick={() => showLyrics(now)} title={player.lyricsStatus}>
         {player.lyricsLabel === 'Ищем текст…' ? 'Текст песни' : player.lyricsLabel === 'Текста нет' ? 'Добавить текст' : player.lyricsLabel}
       </Button>
@@ -170,7 +170,7 @@ export function Player({ state, action, showLyrics, spectrum, accent }) {
   </section>;
 }
 
-export function Review({ row, state, action, showLyrics, onShare, onClose }) {
+export function Review({ row, state, action, showLyrics, onShare, onClose, streamView }) {
   const restoredDraft = state.preferences.recovery ? state.drafts?.[row.id] : null;
   const [draft, setDraft] = useState(() => restoredDraft || draftFor(row));
   const edits = useRef(draft);
@@ -206,23 +206,28 @@ export function Review({ row, state, action, showLyrics, onShare, onClose }) {
     <div className="panel-bar"><h2><SlidersHorizontal /> Оценка</h2>
       <div className="rating-header-actions">
         <div className="review-total"><b>{total ?? '—'}</b><span> / 66</span></div>
-        {state.preferences.shareCards && archiveGrade &&
+        {!streamView && state.preferences.shareCards && archiveGrade &&
           <IconButton icon={Share2} label="Поделиться оценкой" kind="subtle" onClick={() => onShare(row)} />}
         <IconButton icon={X} label="Скрыть оценку" kind="subtle" onClick={onClose} />
       </div>
     </div>
     {row ? <form className="review-form" onSubmit={save}>
+      <div className="review-inputs">
       <div className="review-target"><div><strong title={row.title}>{trackName(row)}</strong>
         <span>{row.viewer}{archiveGrade && ' · Сохранено ' + archiveGrade}{row.review?.mode === 'beat' && ' · Бит'}</span></div>
-        {mode === 'track' && row.source !== 'Альбом' && row.id !== state.now?.id &&
+        {!streamView && mode === 'track' && row.source !== 'Альбом' && row.id !== state.now?.id &&
           <IconButton icon={BookOpen} label="Текст песни" onClick={() => showLyrics(row)} />}
       </div>
-      {beatAvailable && <div className="segment" aria-label="Что оцениваем">
-        <Button icon={Music2} aria-pressed={mode === 'track'} onClick={() => set('mode', 'track')}>Трек</Button>
-        <Button icon={AudioLines} aria-pressed={mode === 'beat'} onClick={() => set('mode', 'beat')}>Бит</Button>
-      </div>}
-      {mode === 'track' && <label className="check-row"><input type="checkbox" checked={draft.textEnabled}
-        onChange={(event) => set('textEnabled', event.target.checked)} /> Оценивать текст</label>}
+      <div className="review-mode">
+        {beatAvailable && <div className="segment" aria-label="Что оцениваем">
+          <Button icon={Music2} aria-pressed={mode === 'track'} onClick={() => set('mode', 'track')}>Трек</Button>
+          <Button icon={AudioLines} aria-pressed={mode === 'beat'} onClick={() => set('mode', 'beat')}>Бит</Button>
+        </div>}
+        {mode === 'track' && <label className="check-row"><input type="checkbox" checked={draft.textEnabled}
+          aria-label="Оценивать текст" onChange={(event) => set('textEnabled', event.target.checked)} />
+          <span><span className="review-check-verb">Оценивать </span>текст</span>
+        </label>}
+      </div>
       <div className="criteria">
         {criteria.map(([key, title]) => {
           const disabled = key === 'text' && !draft.textEnabled;
@@ -236,9 +241,10 @@ export function Review({ row, state, action, showLyrics, onShare, onClose }) {
           </div>;
         })}
       </div>
-      <label className="control-field comment"><span>Комментарий</span><textarea value={draft.comment}
+      {!streamView && <label className="control-field comment"><span>Комментарий</span><textarea value={draft.comment}
         onChange={(event) => set('comment', event.target.value)} rows={2} maxLength={2000}
-        placeholder="Что стоит отметить в этой записи" /></label>
+        placeholder="Что стоит отметить в этой записи" /></label>}
+      </div>
       <Button type="submit" kind="primary" className="save-score" icon={CircleCheck} disabled={total === null}>
         {saved && row.rating === total ? 'Оценка сохранена' : 'Сохранить оценку'}
       </Button>

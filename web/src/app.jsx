@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { CircleAlert, CircleCheck, Disc3, History, ListMusic, Radio, Settings, Terminal, Trophy, Users, X } from 'lucide-react';
+import { CircleAlert, CircleCheck, Disc3, History, ListMusic, Monitor, Radio, Settings, Terminal, Trophy, Users, X } from 'lucide-react';
 import { Albums, HistoryPage, Profiles, Queue, Settings as SettingsPage } from './library';
 import { Ranking } from './ranking.jsx';
 import { ResultCard } from './result-card';
@@ -39,6 +39,7 @@ function App() {
   const [page, setPage] = useState('queue');
   const [settingsService, setSettingsService] = useState('vk');
   const [showReview, setShowReview] = useState(true);
+  const [streamView, setStreamView] = useState(false);
   const [lyricsRow, setLyricsRow] = useState(null);
   const [artwork, setArtwork] = useState(null);
   const [resultRow, setResultRow] = useState(null);
@@ -202,22 +203,35 @@ function App() {
     if (errors.length) showError(errors.slice(0, 5).join('\n'));
   }
 
-  const nav = <header className="app-header"><div className="header-inner">
+  function toggleStreamView() {
+    if (!streamView) {
+      if (lyricsRow) closeLyrics();
+      setShowReview(true);
+      openPage('queue');
+    }
+    setStreamView(!streamView);
+  }
+  const twitchLabel = state?.twitch.connected ? 'Twitch подключён' : state?.twitch.connecting ? 'Вход…' : 'Подключить Twitch';
+  const header = <header className="app-header"><div className="header-inner">
     <Logo />
-    {state && <nav aria-label="Разделы TwitchTune">{pages.map(({ id, label, icon: Icon }) =>
-      <button type="button" key={id} aria-current={id === page ? 'page' : undefined} onClick={() => openPage(id)}>
-        <Icon size={17} aria-hidden="true" /><span>{label}</span>
-      </button>)}</nav>}
     {state && <div className="header-actions">
-      <IconButton icon={Terminal} label="Журнал событий" onClick={() => setLogOpen(true)} />
-      <Button kind={state.twitch.connected ? 'connected' : 'secondary'} icon={Radio}
-        disabled={state.twitch.connecting} onClick={() => action('connect')}
-        title={state.twitch.status}>{state.twitch.connected ? 'Twitch подключён' :
-          state.twitch.connecting ? 'Вход…' : 'Подключить Twitch'}</Button>
+      <Button icon={Monitor} kind={streamView ? 'secondary' : 'subtle'} aria-pressed={streamView}
+        aria-label="Вид для эфира" title={streamView ? 'Выйти из вида для эфира' : 'Вид для эфира'}
+        onClick={toggleStreamView}>
+        <span>{streamView ? 'Вернуться в студию' : 'Вид для эфира'}</span>
+      </Button>
+      {!streamView && <>
+        <IconButton icon={Terminal} label="Журнал событий" onClick={() => setLogOpen(true)} />
+        <Button kind={state.twitch.connected ? 'connected' : 'secondary'} icon={Radio}
+          disabled={state.twitch.connecting} onClick={() => action('connect')}
+          aria-label={twitchLabel} title={state.twitch.status}>
+          <span>{twitchLabel}</span>
+        </Button>
+      </>}
     </div>}
   </div></header>;
 
-  if (!state) return <div className="app">{nav}<main className="loading">
+  if (!state) return <div className="app">{header}<main className="loading">
     <Empty icon={connectionError ? CircleAlert : Radio} title={connectionError ? 'TwitchTune недоступен' : 'Подключаем TwitchTune'}
       body={connectionError || 'Ожидаем загрузку локальной очереди и настроек.'} />
   </main></div>;
@@ -236,16 +250,24 @@ function App() {
     openPage('settings');
   };
   const shared = { state, action, onSelect, goSettings, goAlbums: openAlbum };
-  const reviewRow = state.selected || (state.now?.album_position ? state.queue.find((row) => row.id === state.currentId) : state.now);
-  return <ArtworkPreviewContext.Provider value={setArtwork}><div className="app">
+  const current = state.now?.album_position ? state.queue.find((row) => row.id === state.currentId) : state.now;
+  const reviewRow = state.selected || current;
+  const reviewVisible = showReview && !!reviewRow && ['queue', 'history', 'ranking'].includes(page);
+  return <ArtworkPreviewContext.Provider value={streamView ? null : setArtwork}><div className={'app' + (streamView ? ' stream-view' : '')}>
     <PixelBackdrop scene={state.preferences.scene} motion={state.preferences.motion} accent={accent}
       playing={state.player.playing} spectrum={spectrum} />
-    {nav}
+    {header}
     {connectionError && <div className="offline" role="status">Соединение с TwitchTune прервано. {connectionError}</div>}
-    <main className={'main-layout ' + (showReview && reviewRow ? 'has-review' : 'wide-workspace')}>
+    <div className="app-workspace">
+    {!streamView && <nav className="workspace-nav" aria-label="Разделы TwitchTune">
+      {pages.map(({ id, label, icon: Icon }) =>
+        <button type="button" key={id} aria-label={label} title={label} aria-current={id === page ? 'page' : undefined}
+          onClick={() => openPage(id)}><Icon size={18} aria-hidden="true" /><span>{label}</span></button>)}
+    </nav>}
+    <main className={'main-layout' + (reviewVisible ? ' has-review' : '') + (page === 'queue' ? ' queue-workspace' : '')}>
       <div className="main-column">
-        {page === 'queue' && <Queue {...shared} upload={upload} busy={uploading}
-          showReview={showReview && !!reviewRow} toggleReview={() => setShowReview((value) => !value)} />}
+        {page === 'queue' && <Queue {...shared} upload={upload} busy={uploading} streamView={streamView}
+          canReview={!!reviewRow} showReview={reviewVisible} toggleReview={() => setShowReview((value) => !value)} />}
         {page === 'history' && <HistoryPage {...shared} />}
         {page === 'ranking' && <Ranking {...shared} />}
         {page === 'profiles' && <Profiles {...shared} />}
@@ -253,12 +275,13 @@ function App() {
         {page === 'settings' && <SettingsPage {...shared} control={control}
           musicService={settingsService} setMusicService={setSettingsService} />}
       </div>
-      {showReview && reviewRow && <aside className="studio" aria-label="Оценка записи">
+      {reviewVisible && <aside className="studio" aria-label="Оценка записи">
         <Review key={reviewRow.id} row={reviewRow} state={state} action={action} showLyrics={showLyrics}
-          onShare={setResultRow} onClose={() => setShowReview(false)} />
+          streamView={streamView} onShare={setResultRow} onClose={() => setShowReview(false)} />
       </aside>}
     </main>
-    <footer className="player-dock"><Player state={state} action={action} showLyrics={showLyrics}
+    </div>
+    <footer className="player-dock"><Player state={state} action={action} showLyrics={showLyrics} streamView={streamView}
       spectrum={spectrum} accent={accent} /></footer>
     {logOpen && <Modal title="Журнал событий" onClose={() => setLogOpen(false)} wide>
       {state.log.length ? <pre className="event-log">{state.log.join('\n')}</pre> :
@@ -275,7 +298,7 @@ function App() {
       {state.dialog.body.map((node, index) => <Controls key={node?.id ?? index} node={node} control={control} />)}
     </Modal>}
     {artwork && <ArtworkPreview key={artwork.src} artwork={artwork} onClose={() => setArtwork(null)} />}
-    {notice && notice.id !== dismissed && <div className={'toast ' + notice.kind} role={notice.kind === 'error' ? 'alert' : 'status'}>
+    {!streamView && notice && notice.id !== dismissed && <div className={'toast ' + notice.kind} role={notice.kind === 'error' ? 'alert' : 'status'}>
       {notice.kind === 'error' ? <CircleAlert size={18} /> : <CircleCheck size={18} />}
       <span>{notice.text}</span><IconButton icon={X} label="Закрыть уведомление"
         onClick={() => localNotice ? setLocalNotice(null) : setDismissed(notice.id)} />
