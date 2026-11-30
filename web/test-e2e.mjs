@@ -267,7 +267,6 @@ test('production browser: import, playback, original review, beat, lyrics, histo
     assert.equal(original.review.version, 1);
     assert.equal(original.review.text_enabled, false);
     await page.setViewportSize({ width: 760, height: 465 });
-    const streamToggle = page.getByRole('button', { name: 'Вид для эфира', exact: true });
     const inspectStudio = () => page.evaluate(() => {
       const queue = document.querySelector('.queue-panel').getBoundingClientRect();
       const review = document.querySelector('.review').getBoundingClientRect();
@@ -280,21 +279,21 @@ test('production browser: import, playback, original review, beat, lyrics, histo
         criteria.bottom <= inputs.bottom && document.documentElement.scrollWidth <= innerWidth;
     });
     assert(await inspectStudio());
-    await streamToggle.click();
-    assert.equal(await streamToggle.getAttribute('aria-pressed'), 'true');
-    assert.equal(await page.getByRole('navigation', { name: 'Разделы TwitchTune' }).count(), 0);
-    assert.equal(await page.getByRole('textbox', { name: 'Ссылка на трек' }).count(), 0);
-    assert.equal(await queue().getByRole('button', { name: 'Удалить Ритм', exact: true }).count(), 0);
-    assert.equal(await review().getByRole('textbox', { name: 'Комментарий' }).count(), 0);
-    assert(await inspectStudio());
+    assert.equal(await page.getByRole('button', { name: 'Вид для эфира', exact: true }).count(), 0);
+    await page.getByRole('navigation', { name: 'Разделы TwitchTune' }).waitFor();
+    await queue().getByRole('textbox', { name: 'Ссылка на трек' }).waitFor();
+    await queue().getByRole('button', { name: 'Удалить Ритм', exact: true }).waitFor();
+    assert.equal(await review().getByRole('textbox', { name: 'Комментарий' }).count(), 1);
     if (process.env.TWITCHTUNE_TEST_SCREENSHOT) {
       const dismiss = page.getByRole('button', { name: 'Закрыть уведомление' });
       if (await dismiss.isVisible()) await dismiss.click();
+      const viewer = page.getByRole('textbox', { name: 'Ник зрителя', exact: true });
+      const enteredViewer = await viewer.inputValue();
+      await viewer.clear();
+      await page.setViewportSize({ width: 1100, height: 550 });
       await page.screenshot({ path: process.env.TWITCHTUNE_TEST_SCREENSHOT });
+      await viewer.fill(enteredViewer);
     }
-    await streamToggle.click();
-    assert.equal(await streamToggle.getAttribute('aria-pressed'), 'false');
-    await page.getByRole('textbox', { name: 'Ссылка на трек' }).waitFor();
     await page.setViewportSize({ width: 1365, height: 653 });
 
     await beat.click();

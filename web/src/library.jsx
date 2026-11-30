@@ -12,7 +12,7 @@ function statusClass(row) {
   return '';
 }
 
-export function TrackList({ rows, state, action, onSelect, history = false, empty, compact = false, streamView = false }) {
+export function TrackList({ rows, state, action, onSelect, history = false, empty, compact = false }) {
   if (!rows.length) return empty || <Empty title="Записей нет" icon={ListMusic} />;
   return <div className={'track-list ' + (compact ? 'compact' : '')}>
     <div className="track-columns track-labels" aria-hidden="true"><span>Запись</span><span>{history ? 'Оценка' : 'Статус'}</span><span>Время</span><span /></div>
@@ -21,7 +21,7 @@ export function TrackList({ rows, state, action, onSelect, history = false, empt
         const playing = state.now?.id === row.id || state.currentId === row.id;
         const paused = playing && row.status === 'Играет' && !state.player.playing;
         const selected = state.selected?.id === row.id;
-        const metadata = [row.artist, row.viewer, !streamView && row.source].filter(Boolean).join(' · ');
+        const metadata = [row.artist, row.viewer, row.source].filter(Boolean).join(' · ');
         return <li key={row.id} className={'track-columns track-row ' + (selected ? 'selected ' : '') + (playing ? 'current' : '')}>
           <div className="track-entry">
             <Artwork row={row} />
@@ -44,8 +44,8 @@ export function TrackList({ rows, state, action, onSelect, history = false, empt
             <IconButton icon={playing && state.player.playing ? AudioLines : Play}
               label={'Воспроизвести ' + trackName(row)} disabled={!row.playable}
               onClick={() => action('play', { id: row.id })} />
-            {!streamView && <IconButton icon={Trash2} className="track-delete" label={'Удалить ' + trackName(row)}
-              onClick={() => action('delete', { id: row.id })} />}
+            <IconButton icon={Trash2} className="track-delete" label={'Удалить ' + trackName(row)}
+              onClick={() => action('delete', { id: row.id })} />
           </div>
         </li>;
       })}
@@ -111,7 +111,7 @@ export function RowActions({ row, state, action, history = false, goSettings, go
 }
 
 export function Queue({ state, action, onSelect, goSettings, goAlbums, upload, busy, canReview, showReview,
-  toggleReview, streamView }) {
+  toggleReview }) {
   const [url, setUrl] = useState('');
   const [viewer, setViewer] = useState('');
   const [openRewards, setOpenRewards] = useState(false);
@@ -127,19 +127,19 @@ export function Queue({ state, action, onSelect, goSettings, goAlbums, upload, b
     <div className="queue-header">
       <div className="queue-title"><h1>Очередь</h1>
         <span className="count" aria-label={'Заявок: ' + queue.length}>{queue.length}</span>
+        <div className="queue-metrics">
+          <span><i className="signal" aria-hidden="true" /><b>{ready}</b> готово</span>
+          <span><b>{pending}</b> ждут оценки</span>{busy && <span role="status">Импорт MP3…</span>}
+        </div>
         <div className="queue-tools">
-          {canReview && <Button icon={SlidersHorizontal} kind="subtle" aria-pressed={showReview} onClick={toggleReview}>
+          {canReview && !showReview && <Button icon={SlidersHorizontal} kind="subtle" onClick={toggleReview}>
             Оценка
           </Button>}
-          {!streamView && <IconButton icon={Settings2} label="Награды Twitch" aria-expanded={openRewards}
-            onClick={() => setOpenRewards(!openRewards)} />}
+          <IconButton icon={Settings2} label="Награды Twitch" aria-expanded={openRewards}
+            onClick={() => setOpenRewards(!openRewards)} />
         </div>
       </div>
-      <div className="queue-metrics">
-        <span><i className="signal" aria-hidden="true" /> {ready} готово</span>
-        <span>{pending} ждут оценки</span>{busy && !streamView && <span role="status">Импорт MP3…</span>}
-      </div>
-    {!streamView && <form className="request-form" onSubmit={async (event) => {
+    <form className="request-form" onSubmit={async (event) => {
       event.preventDefault();
       if (url.trim() && await action('add', { url: url.trim(), viewer })) setUrl('');
     }}>
@@ -151,8 +151,8 @@ export function Queue({ state, action, onSelect, goSettings, goAlbums, upload, b
       <IconButton icon={FileAudio} label="Импорт MP3" disabled={busy} onClick={() => fileInput.current?.click()} />
       <input hidden ref={fileInput} type="file" accept=".mp3,audio/mpeg" multiple aria-label="Файлы MP3"
         onChange={(event) => { upload([...event.target.files], viewer); event.target.value = ''; }} />
-    </form>}
-    {!streamView && openRewards && <div className="reward-tools">
+    </form>
+    {openRewards && <div className="reward-tools">
       <select value={twitch.rewardIndex} aria-label="Активная награда Twitch" disabled={!twitch.hasRewards}
         onChange={(event) => action('reward-select', { index: Number(event.target.value) })}>
         {twitch.rewardIndex < 0 && <option value={-1}>Выбери награду</option>}
@@ -164,11 +164,11 @@ export function Queue({ state, action, onSelect, goSettings, goAlbums, upload, b
     </div>}
     </div>
     <div className="queue-scroll" tabIndex={0} aria-label="Список заявок">
-      <TrackList rows={queue} state={state} action={action} onSelect={onSelect} streamView={streamView}
-        empty={<Empty title="Очередь пока пуста" body={!streamView && 'Добавь ссылку, загрузи MP3 или подключи награду Twitch.'}
+      <TrackList rows={queue} state={state} action={action} onSelect={onSelect}
+        empty={<Empty title="Очередь пока пуста" body="Добавь ссылку, загрузи MP3 или подключи награду Twitch."
           icon={ListMusic} />} />
     </div>
-    {!streamView && selectedRequest && <div className="queue-footer">
+    {selectedRequest && <div className="queue-footer">
       <div className="queue-selected">
         <strong title={trackName(selectedRequest)}>{trackName(selectedRequest)}</strong>
         {canFinish && <Button onClick={() => action('finish', { id: selectedRequest.id })}>Завершить</Button>}
