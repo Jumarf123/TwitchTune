@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 
 export const BANDS = 28;
+const BASS_BANDS = 7;
 const SILENCE = Object.freeze(Array(BANDS).fill(0));
 
 export function smoothSpectrum(levels, targets, elapsed) {
@@ -93,8 +94,10 @@ export function SpectrumMeter({ spectrum, tint }) {
           const x = Math.floor(i * step);
           const width = Math.max(1, Math.floor((i + .73) * step) - x);
           const height = baseline + Math.round((element.height - baseline) * levels[i] ** 1.25);
+          context.globalAlpha = i < BASS_BANDS ? 1 : .72;
           context.fillRect(x, element.height - height, width, height);
         }
+        context.globalAlpha = 1;
         dirty = false;
       }
       frame = requestAnimationFrame(draw);

@@ -230,6 +230,5 @@ export function Logo() {
   return <div className="brand">
     <span className="brand-mark"><AudioLines size={20} strokeWidth={2.2} aria-hidden="true" /></span>
     <span>Twitch<span className="brand-accent">Tune</span></span>
-    <span className="brand-channel">Guilty Knight</span>
   </div>;
 }

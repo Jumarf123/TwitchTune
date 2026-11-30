@@ -67,10 +67,6 @@ svg { flex-shrink: 0; vertical-align: middle; }
   background: var(--accent); clip-path: polygon(5px 0, 100% 0, 100% calc(100% - 5px), calc(100% - 5px) 100%, 0 100%, 0 5px);
 }
 .brand-accent { color: var(--accent); }
-.brand-channel {
-  border-left: 1px solid var(--edge); margin-left: 4px; padding-left: 12px; color: var(--muted);
-  font: 600 .7rem var(--mono); letter-spacing: .16em; text-transform: uppercase;
-}
 .header-actions { display: flex; align-items: center; gap: 5px; }
 .header-actions .button { min-height: 32px; white-space: nowrap; }
 .header-actions .icon-button { width: 32px; min-width: 32px; }
@@ -594,7 +590,7 @@ button.artwork:is(:hover, :focus-visible) .artwork-zoom { opacity: 1; }
 @media (max-width: 860px) {
   .player-dock .player { grid-template-columns: minmax(125px, 1fr) auto minmax(80px, .6fr); column-gap: 8px;
     grid-template-areas: 'record transport extras' 'record timeline volume'; }
-  .player-dock .spectrum { display: none; }
+  .player-dock .spectrum { flex-basis: 56px; width: 56px; height: 26px; }
   .queue-scroll .track-columns { grid-template-columns: minmax(0, 1fr) minmax(50px, 72px) var(--queue-actions, 70px); gap: 5px; }
   .queue-scroll .track-labels > :nth-child(3), .queue-scroll .track-time { display: none; }
   .queue-metrics { min-width: 0; gap: 3px 9px; }
@@ -612,6 +608,7 @@ button.artwork:is(:hover, :focus-visible) .artwork-zoom { opacity: 1; }
     grid-template-areas: 'record transport' 'timeline timeline' 'extras volume'; }
   .player-dock .player-extra { justify-content: start; flex-wrap: wrap; }
   .player-dock .player-art { width: 39px; height: 39px; }
+  .player-dock .spectrum { flex-basis: 42px; width: 42px; height: 22px; }
   .player-dock .volume { width: min(105px, 32vw); }
   .player-dock .play-button { width: 35px; min-width: 35px; height: 35px; }
   .player-dock .transport-buttons { gap: 2px; }
@@ -621,7 +618,6 @@ button.artwork:is(:hover, :focus-visible) .artwork-zoom { opacity: 1; }
   .queue-title { flex-wrap: wrap; }
   .queue-metrics { order: 1; flex: 0 0 100%; margin-left: 0; padding-left: 0; border-left: 0; }
 }
-@media (max-width: 380px) { .brand-channel { display: none; } }
 @media (max-height: 580px) {
   .queue-header { padding: 7px 9px; gap: 5px; }
   .queue-header :is(.with-icon, input, .button) { min-height: 31px; }

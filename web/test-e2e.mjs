@@ -280,6 +280,8 @@ test('production browser: import, playback, original review, beat, lyrics, histo
     });
     assert(await inspectStudio());
     assert.equal(await page.getByRole('button', { name: 'Вид для эфира', exact: true }).count(), 0);
+    assert.equal(await page.getByText('Guilty Knight', { exact: true }).count(), 0);
+    await player().getByRole('img', { name: 'Спектр звука' }).waitFor();
     await page.getByRole('navigation', { name: 'Разделы TwitchTune' }).waitFor();
     await queue().getByRole('textbox', { name: 'Ссылка на трек' }).waitFor();
     await queue().getByRole('button', { name: 'Удалить Ритм', exact: true }).waitFor();
@@ -290,6 +292,7 @@ test('production browser: import, playback, original review, beat, lyrics, histo
       const viewer = page.getByRole('textbox', { name: 'Ник зрителя', exact: true });
       const enteredViewer = await viewer.inputValue();
       await viewer.clear();
+      await viewer.blur();
       await page.setViewportSize({ width: 1100, height: 550 });
       await page.screenshot({ path: process.env.TWITCHTUNE_TEST_SCREENSHOT });
       await viewer.fill(enteredViewer);
