@@ -79,6 +79,8 @@ jobs:
       - name: Build desktop application
         shell: pwsh
         run: |
+          choco install ffmpeg -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'FFmpeg installation failed.' }
           npm --prefix web ci
           if ($LASTEXITCODE -ne 0) { throw 'Web dependency installation failed.' }
           npm --prefix web run build
