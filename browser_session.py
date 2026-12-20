@@ -8,7 +8,7 @@ from yt_dlp.cookies import YoutubeDLCookieJar
 
 
 SESSION_BROWSERS = {
-    'firefox': 'Firefox', 'chrome': 'Chrome', 'edge': 'Edge', 'yandex': 'Яндекс Браузер',
+    'firefox': 'Firefox', 'chrome': 'Chrome', 'edge': 'Edge', 'opera': 'Opera', 'yandex': 'Яндекс Браузер',
 }
 
 

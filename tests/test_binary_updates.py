@@ -12,8 +12,8 @@ from unittest.mock import Mock,patch
 from types import SimpleNamespace
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from binary_updates import UpdateError,version_tuple,https_url,open_https,read_manifest,download_package,stage_package,write_health_marker
-from tools.prepare_binary_release import stamp,package_build
+from binary_updates import UpdateError,version_tuple,https_url,open_https,read_manifest,download_package,stage_package,write_health_marker,choose_delta
+from tools.prepare_binary_release import stamp,package_build,make_delta
 
 CHANNEL='https://github.com/example/twitchtune/releases/latest/download/latest.json'
 ASSET='https://github.com/example/twitchtune/releases/download/v1.1.0/TwitchTune-Windows-x64.zip'
@@ -32,6 +32,42 @@ def manifest(body=b'package',**changes):
 
 
 class BinaryUpdateTests(unittest.TestCase):
+    def test_choose_delta_only_for_matching_installed_version(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target=Path(folder);(target/'release-info.json').write_text('{"version":"1.0.0"}')
+            full={'version':'1.1.0','url':ASSET,'size':20,'sha256':'a'*64,
+                  'delta':{'base_version':'1.0.0','url':ASSET+'-delta','size':5,'sha256':'b'*64}}
+            self.assertEqual(choose_delta(full,target)['package_kind'],'delta')
+            (target/'release-info.json').write_text('{"version":"0.9.0"}')
+            self.assertNotIn('package_kind',choose_delta(full,target))
+
+    def test_changed_blocks_reconstruct_exact_build_and_reject_damaged_base(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            old=root/'old'
+            new=root/'new'
+            unchanged=os.urandom(90000)
+            binary=os.urandom(950000)
+            for path,version in [(old,'1.0.0'),(new,'1.1.0')]:
+                (path/'_internal').mkdir(parents=True)
+                (path/'_internal/lib').write_bytes(unchanged)
+                (path/'TwitchTune.exe').write_bytes(b'MZ'+version.encode()+binary)
+                (path/'_internal'/version).write_bytes(b'new')
+                package_build(path,root/version,version,'example/twitchtune')
+            (old/'settings.json').write_text('keep')
+            name='TwitchTune-Windows-x64.zip'
+            delta=make_delta(root/'1.1.0'/name,root/'1.0.0'/name,root/'1.1.0','1.1.0',
+                             'example/twitchtune','delta.zip','latest.json')
+            self.assertLess(delta.stat().st_size, (root/'1.1.0'/name).stat().st_size)
+            stage=stage_package(delta,old,'1.1.0')
+            def files(base):
+                return {p.relative_to(base):p.read_bytes() for p in base.rglob('*') if p.is_file()}
+            self.assertEqual(files(stage),files(new))
+            self.assertEqual((old/'settings.json').read_text(),'keep')
+            (old/'_internal/lib').write_bytes(b'corrupt')
+            with self.assertRaises(UpdateError):
+                stage_package(delta,old,'1.1.0')
+
     def test_semantic_versions_and_https_validation(self):
         self.assertGreater(version_tuple('1.10.0'),version_tuple('1.9.9'))
         for value in ('1.2','v1.2.3','1.0.0;command','01.1.0'):

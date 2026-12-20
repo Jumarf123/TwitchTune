@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt,QTimer
 from PySide6.QtWidgets import QGroupBox,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QLineEdit,QMessageBox,QProgressBar
 from core import save_config
 from release_version import VERSION,UPDATE_URL,DESKTOP_UPDATE_URL
-from binary_updates import UpdateError,https_url,version_tuple,read_manifest,download_package,stage_package,launch_installer
+from binary_updates import UpdateError,https_url,version_tuple,read_manifest,download_package,stage_package,launch_installer,choose_delta
 
 
 class BinaryUpdateSettings(QGroupBox):
@@ -33,7 +33,7 @@ class BinaryUpdateSettings(QGroupBox):
         self.install_button=QPushButton('Скачать и обновить');self.install_button.setEnabled(False);self.install_button.clicked.connect(self.install);buttons.addWidget(self.install_button);layout.addLayout(buttons)
         self.progress_bar=QProgressBar();self.progress_bar.setRange(0,100);self.progress_bar.hide();layout.addWidget(self.progress_bar)
         if getattr(owner, 'web_runtime', False) and not self.desktop:
-            self.status.setText('Обновления веб-версии устанавливаются новой сборкой TwitchTune Web.')
+            self.status.setText('Обновления веб-версии устанавливаются новой сборкой BREDIKTUNE Web.')
             self.channel.hide()
             self.check_button.hide()
             self.install_button.hide()
@@ -70,9 +70,11 @@ class BinaryUpdateSettings(QGroupBox):
             self.manifest=manifest if version_tuple(manifest['version'])>version_tuple(VERSION) else None
             self.set_busy(False)
             if not self.manifest:self.status.setText('Установлена актуальная версия.');return
-            self.status.setText('Доступна версия '+manifest['version']+'. '+manifest.get('notes',''))
+            selected = choose_delta(self.manifest,self.target)
+            kind = 'Изменения' if selected.get('package_kind') == 'delta' else 'Полный пакет'
+            self.status.setText(f"Доступна версия {manifest['version']}. {kind} · {selected['size']/1048576:.1f} МБ. " + manifest.get('notes',''))
             if background and self.frozen and not self.desktop and not self.owner.current:
-                answer=QMessageBox.question(self,'Обновление TwitchTune','Доступна версия '+manifest['version']+'. Скачать, установить и перезапустить приложение?',QMessageBox.Yes|QMessageBox.No,QMessageBox.No)
+                answer=QMessageBox.question(self,'Обновление BREDIKTUNE','Доступна версия '+manifest['version']+'. Скачать, установить и перезапустить приложение?',QMessageBox.Yes|QMessageBox.No,QMessageBox.No)
                 if answer==QMessageBox.Yes:self.install()
         def failed(error):
             if self.owner.closing:return
@@ -84,12 +86,13 @@ class BinaryUpdateSettings(QGroupBox):
 
     def install(self):
         if self.owner.closing or self.busy or not self.manifest or not self.frozen:return
-        if self.desktop and QMessageBox.question(self, 'Обновление TwitchTune',
-                'После загрузки TwitchTune закроется и запустится заново. Текущий трек остановится. Продолжить?',
+        if self.desktop and QMessageBox.question(self, 'Обновление BREDIKTUNE',
+                'После загрузки BREDIKTUNE закроется и запустится заново. Текущий трек остановится. Продолжить?',
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
-        self.set_busy(True);self.generation+=1;generation=self.generation;manifest=dict(self.manifest)
-        self.progress_bar.setValue(0);self.progress_bar.show();self.status.setText('Скачиваем и проверяем обновление…')
+        self.set_busy(True);self.generation+=1;generation=self.generation;manifest=choose_delta(dict(self.manifest),self.target)
+        self.progress_bar.setValue(0);self.progress_bar.show();self.status.setText(
+            'Скачиваем компактное обновление…' if manifest.get('package_kind')=='delta' else 'Скачиваем и проверяем обновление…')
         job=self.data/'updates'/uuid.uuid4().hex;target=self.target
         def work():
             archive=download_package(manifest,job,cancelled=lambda:self.owner.closing,
@@ -109,5 +112,9 @@ class BinaryUpdateSettings(QGroupBox):
             if (job/'installer.log').is_file():(job/'package.zip').unlink(missing_ok=True)
             else:shutil.rmtree(job,ignore_errors=True)
             self.set_busy(False);self.progress_bar.hide()
-            self.status.setText(str(error) or 'Не удалось подготовить обновление. Текущая версия сохранена.')
+            if manifest.get('package_kind') == 'delta':
+                self.manifest.pop('delta',None)
+                self.status.setText(f"Не удалось применить изменения. {error} Нажми «Скачать и обновить» для загрузки полного пакета ({self.manifest['size']/1048576:.1f} МБ).")
+            else:
+                self.status.setText(str(error) or 'Не удалось подготовить обновление. Текущая версия сохранена.')
         self.owner.run_async(work,done,failed)

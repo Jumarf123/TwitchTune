@@ -140,7 +140,7 @@ class AppTests(unittest.TestCase):
                 self.assertEqual(len(dialogs), int(expected))
                 if dialogs:
                     self.assertNotEqual(module.load_config(module.APP).get('last_release_notes_version'), module.VERSION)
-                    self.assertEqual(dialogs[0].windowTitle(), 'Что нового в TwitchTune')
+                    self.assertEqual(dialogs[0].windowTitle(), 'Что нового в BREDIKTUNE')
                     changes = dialogs[0].findChild(module.QPlainTextEdit).toPlainText()
                     self.assertEqual(changes, module.notes_text(module.VERSION))
                     buttons = dialogs[0].findChild(module.QDialogButtonBox)
@@ -1014,7 +1014,7 @@ class AppTests(unittest.TestCase):
         self.assertFalse(self.window.cover_badge.pixmap().isNull())
         self.assertEqual(self.window.cover_badge.pixmap().toImage().pixelColor(20,20).name(),'#c6f52b')
         self.window.clear_current()
-        self.assertEqual(self.window.cover_badge.toolTip(),'TwitchTune')
+        self.assertEqual(self.window.cover_badge.toolTip(),'BREDIKTUNE')
         self.assertFalse(self.window.cover_badge.pixmap().isNull())
 
     def test_player_stays_at_bottom_and_transport_is_centered(self):

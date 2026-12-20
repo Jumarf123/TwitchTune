@@ -8,7 +8,7 @@ for(const [id,kind] of [['setup','calibrate'],['import','importHistory'],['start
   try{
    const result=await send(kind);
    if(kind==='calibrate')window.close();
-   else if(kind==='importHistory')document.getElementById('status').textContent='Отправлено в TwitchTune: '+result.queued;
+   else if(kind==='importHistory')document.getElementById('status').textContent='Отправлено в BREDIKTUNE: '+result.queued;
    else await refresh();
   }catch(e){document.getElementById('status').textContent=e.message;}
   finally{button.disabled=false;}

@@ -40,7 +40,7 @@ function engine(profile) {
   const ready = new Promise((resolve, reject) => {
     let probe;
     const stop = () => { clearTimeout(timer); clearInterval(probe); };
-    const timer = setTimeout(() => { stop(); reject(new Error('TwitchTune startup timed out\n' + output)); }, 25000);
+    const timer = setTimeout(() => { stop(); reject(new Error('BREDIKTUNE startup timed out\n' + output)); }, 25000);
     if (executable) probe = setInterval(async () => {
       try {
         const candidate = (await readFile(linkFile, 'utf8')).trim();
@@ -52,7 +52,7 @@ function engine(profile) {
       }
     }, 120);
     child.once('error', (error) => { stop(); reject(error); });
-    child.once('exit', () => { stop(); if (!url) reject(new Error('TwitchTune exited\n' + output)); });
+    child.once('exit', () => { stop(); if (!url) reject(new Error('BREDIKTUNE exited\n' + output)); });
     let stdout = '';
     child.stdout.on('data', (part) => {
       stdout += part;
@@ -101,11 +101,26 @@ test('production browser: import, playback, original review, beat, lyrics, histo
     };
 
     await page.getByRole('button', { name: 'Подключить Twitch', exact: true }).click();
-    const twitchDialog = page.getByRole('dialog', { name: 'Twitch Client ID' });
-    await twitchDialog.waitFor();
-    await twitchDialog.getByRole('button', { name: 'Закрыть', exact: true }).click();
-    await twitchDialog.waitFor({ state: 'hidden' });
-
+    const setupButton = name => page.getByRole('button', { name, exact: true });
+    await setupButton('Получить Client ID').waitFor();
+    await page.getByLabel('Браузер для входа и ссылок').selectOption('opera');
+    await setupButton('Пропустить шаг').click();
+    await setupButton('Войти в DonationAlerts').waitFor();
+    await setupButton('Подключить DonateX').waitFor();
+    await setupButton('Закрыть и продолжить позже').click();
+    await waitState(async () => {
+      const prefs = (await (await fetch('/api/state')).json()).preferences;
+      return prefs.browser === 'opera' && prefs.setupStep === 1;
+    });
+    await setupButton('Настроить приложение').click();
+    await setupButton('Кабинет DonateX').waitFor();
+    await setupButton('Оценка и звук').click();
+    await page.getByLabel('Максимум баллов').fill('87');
+    await setupButton('Применить').click();
+    await waitState(async () => (await (await fetch('/api/state')).json()).preferences.maximum === 87);
+    await setupButton('69').click();
+    await setupButton('Готово').click();
+    await openPage('Очередь');
     await page.getByRole('textbox', { name: 'Ник зрителя', exact: true }).fill('web_tester');
     await page.getByLabel('Файлы MP3').setInputFiles([
       { name: 'Сигнал.mp3', mimeType: 'audio/mpeg', buffer: withCover(fixture) },
@@ -253,14 +268,14 @@ test('production browser: import, playback, original review, beat, lyrics, histo
     await page.setViewportSize({ width: 1365, height: 653 });
 
     await review().getByRole('checkbox', { name: 'Оценивать текст' }).uncheck();
-    assert.equal(await review().getByRole('button', { name: 'Текст: 6', exact: true }).isDisabled(), true);
+    assert.equal(await review().getByRole('slider', { name: 'Текст', exact: true }).isDisabled(), true);
     for (const label of ['Бит', 'Флоу', 'Вайб', 'Сведение / мастеринг']) {
-      await review().getByRole('button', { name: label + ': 6', exact: true }).click();
+      await review().getByRole('slider', { name: label, exact: true }).press('End');
     }
     await review().getByRole('button', { name: 'Сохранить оценку' }).click();
     await waitState(async () => {
       const state = await (await fetch('/api/state')).json();
-      return [...state.queue, ...state.history].some((row) => row.title === 'Сигнал' && row.rating === 66);
+      return [...state.queue, ...state.history].some((row) => row.title === 'Сигнал' && row.rating === 69);
     });
     const scoredState = await getState();
     const original = [...scoredState.queue, ...scoredState.history].find((row) => row.title === 'Сигнал');
@@ -285,7 +300,7 @@ test('production browser: import, playback, original review, beat, lyrics, histo
     assert.equal(await page.getByRole('button', { name: 'Вид для эфира', exact: true }).count(), 0);
     assert.equal(await page.getByText('Guilty Knight', { exact: true }).count(), 0);
     await player().getByRole('img', { name: 'Спектр звука' }).waitFor();
-    await page.getByRole('navigation', { name: 'Разделы TwitchTune' }).waitFor();
+    await page.getByRole('navigation', { name: 'Разделы BREDIKTUNE' }).waitFor();
     await queue().getByRole('textbox', { name: 'Ссылка на трек' }).waitFor();
     await queue().getByRole('button', { name: 'Удалить Ритм', exact: true }).waitFor();
     assert.equal(await review().getByRole('textbox', { name: 'Комментарий' }).count(), 1);
@@ -353,15 +368,15 @@ test('production browser: import, playback, original review, beat, lyrics, histo
     await review().getByRole('button', { name: 'Бит', exact: true }).click();
     assert.equal(await review().getByRole('checkbox', { name: 'Оценивать текст' }).count(), 0);
     for (const label of ['Мелодия', 'Грув', 'Ударные', 'Бас', 'Аранжировка', 'Сведение / мастеринг']) {
-      await review().getByRole('button', { name: label + ': 5', exact: true }).click();
+      await review().getByRole('slider', { name: label, exact: true }).fill('5');
     }
     await review().getByRole('button', { name: 'Сохранить оценку' }).click();
     await waitState(async () => (await (await fetch('/api/state')).json()).selected?.review?.mode === 'beat');
     const savedBeat = (await getState()).selected;
-    assert.equal(savedBeat.rating, 55);
+    assert.equal(savedBeat.rating, 58);
     await queue().getByRole('button', { name: 'Завершить', exact: true }).click();
     await openPage('История');
-    await page.getByText('55/66', { exact: true }).waitFor();
+    await page.getByText('58/69', { exact: true }).waitFor();
     await page.getByRole('textbox', { name: 'Поиск в истории' }).fill('Грув');
     await page.getByRole('button', { name: /Грув.*web_tester/ }).click();
     await page.getByRole('button', { name: 'Вернуть в очередь', exact: true }).click();
@@ -445,18 +460,18 @@ test('production browser: import, playback, original review, beat, lyrics, histo
 
     await openPage('Рейтинг');
     const ranking = page.getByRole('region', { name: 'Рейтинг', exact: true });
-    await ranking.getByText('66/66', { exact: true }).waitFor();
-    assert.equal(await ranking.locator('.rank-score').first().textContent(), '66/66');
+    await ranking.getByText('69/69', { exact: true }).waitFor();
+    assert.equal(await ranking.locator('.rank-score').first().textContent(), '69/69');
     await ranking.getByRole('button', { name: 'Неделя', exact: true }).click();
-    await ranking.getByText('55/66', { exact: true }).waitFor();
+    await ranking.getByText('58/69', { exact: true }).waitFor();
     await ranking.getByRole('button', { name: 'Месяц', exact: true }).click();
-    await ranking.getByText('66/66', { exact: true }).waitFor();
+    await ranking.getByText('69/69', { exact: true }).waitFor();
     await ranking.getByRole('button', { name: 'Стрим', exact: true }).click();
     await ranking.getByRole('button', { name: 'Новый стрим', exact: true }).click();
     await ranking.getByRole('button', { name: 'Начать новый стрим', exact: true }).click();
     await ranking.getByText('За этот период пока нет оценок', { exact: true }).waitFor();
     await ranking.getByRole('button', { name: 'Неделя', exact: true }).click();
-    await ranking.getByText('66/66', { exact: true }).waitFor();
+    await ranking.getByText('69/69', { exact: true }).waitFor();
 
     await page.setViewportSize({ width: 390, height: 844 });
     await ranking.getByRole('button', { name: /^Сигнал.*web_tester/ }).click();
@@ -466,10 +481,10 @@ test('production browser: import, playback, original review, beat, lyrics, histo
     assert(!diagnostics().includes('Traceback'), diagnostics());
 
     await openPage('Настройки');
-    await page.getByRole('button', { name: 'Завершить TwitchTune' }).click();
+    await page.getByRole('button', { name: 'Завершить BREDIKTUNE' }).click();
     await new Promise((resolve, reject) => {
       if (child.exitCode !== null) { resolve(); return; }
-      const timer = setTimeout(() => reject(new Error('TwitchTune did not exit\n' + diagnostics())), 8000);
+      const timer = setTimeout(() => reject(new Error('BREDIKTUNE did not exit\n' + diagnostics())), 8000);
       child.once('exit', () => { clearTimeout(timer); resolve(); });
     });
     assert.equal(child.exitCode, 0, diagnostics());
@@ -534,7 +549,7 @@ test('opt-in audio, draft recovery after a process crash, and a shareable result
     assert.equal(await action({ action: 'seek', position: 3400 }), 202);
     await waitState(async () => (await (await fetch('/api/state')).json()).player.position === 3400);
     await review.getByRole('button', { name: 'Бит', exact: true }).click();
-    await review.getByRole('button', { name: 'Мелодия: 5', exact: true }).click();
+    await review.getByRole('slider', { name: 'Мелодия', exact: true }).fill('5');
     await review.getByRole('textbox', { name: 'Комментарий', exact: true }).fill('Черновик до сбоя');
     const id = (await state()).now.id;
     await waitState(async (id) => {
@@ -556,18 +571,18 @@ test('opt-in audio, draft recovery after a process crash, and a shareable result
     await page.waitForFunction(() => [...document.querySelectorAll('textarea')].some(
       (field) => field.value === 'Черновик до сбоя'));
     assert.equal(await review.getByRole('textbox', { name: 'Комментарий', exact: true }).inputValue(), 'Черновик до сбоя');
-    assert.equal(await review.getByRole('button', { name: 'Мелодия: 5', exact: true }).getAttribute('aria-pressed'), 'true');
+    assert.equal(await review.getByRole('slider', { name: 'Мелодия', exact: true }).inputValue(), '5');
     await player.getByRole('button', { name: 'Воспроизвести', exact: true }).click();
     await waitState(async () => (await (await fetch('/api/state')).json()).player.position > 3400);
     await player.getByRole('button', { name: 'Пауза', exact: true }).click();
     for (const label of ['Грув', 'Ударные', 'Бас', 'Аранжировка', 'Сведение / мастеринг']) {
-      await review.getByRole('button', { name: label + ': 5', exact: true }).click();
+      await review.getByRole('slider', { name: label, exact: true }).fill('5');
     }
     await review.getByRole('button', { name: 'Сохранить оценку', exact: true }).click();
     await review.getByRole('button', { name: 'Поделиться оценкой' }).click();
     assert.equal((await state()).drafts[id], undefined);
     const card = page.getByRole('dialog', { name: 'Карточка результата', exact: true });
-    await card.getByText('55/66', { exact: true }).waitFor();
+    await card.getByText('58/69', { exact: true }).waitFor();
     await card.getByText('Черновик до сбоя', { exact: true }).waitFor();
     await card.getByText('Мелодия', { exact: true }).waitFor();
     await card.getByRole('textbox', { name: 'Ссылка на запись' }).fill('https://example.com/song');

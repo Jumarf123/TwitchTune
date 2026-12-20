@@ -60,13 +60,13 @@ async function startEngine() {
           body: JSON.stringify({ token }), signal: AbortSignal.timeout(2500),
         });
         const cookie = login.headers.get('set-cookie')?.split(';', 1)[0];
-        if (!login.ok || !cookie) throw new Error('Локальный сеанс TwitchTune не открылся.');
+        if (!login.ok || !cookie) throw new Error('Локальный сеанс BREDIKTUNE не открылся.');
         return { url, cookie };
       }
       await delay(120);
     }
-    if (failure) throw new Error('Не удалось запустить движок TwitchTune.', { cause: failure });
-    throw new Error('Движок TwitchTune не запустился. Проверь, закрыта ли предыдущая версия с этим профилем.');
+    if (failure) throw new Error('Не удалось запустить движок BREDIKTUNE.', { cause: failure });
+    throw new Error('Движок BREDIKTUNE не запустился. Проверь, закрыта ли предыдущая версия с этим профилем.');
   } finally {
     await unlink(ready).catch(() => {});
     await rmdir(bootFolder).catch(() => {});
@@ -101,7 +101,7 @@ function showWindow() {
 function connectWindow() {
   const origin = connection.url.origin;
   const win = new BrowserWindow({
-    title: 'TwitchTune', width: 1400, height: 900, minWidth: 360, minHeight: 440,
+    title: 'BREDIKTUNE', width: 1400, height: 900, minWidth: 360, minHeight: 440,
     icon, show: false, backgroundColor: '#09070c',
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
@@ -193,13 +193,13 @@ if (!app.requestSingleInstanceLock()) {
     Menu.setApplicationMenu(null);
     connection = await startEngine();
     child.on('exit', (code) => {
-      if (!closing && code !== 0) dialog.showErrorBox('TwitchTune', 'Движок TwitchTune завершился. Запусти приложение заново.');
+      if (!closing && code !== 0) dialog.showErrorBox('BREDIKTUNE', 'Движок BREDIKTUNE завершился. Запусти приложение заново.');
       if (!closing) app.quit();
     });
     tray = new Tray(icon);
-    tray.setToolTip('TwitchTune');
+    tray.setToolTip('BREDIKTUNE');
     tray.setContextMenu(Menu.buildFromTemplate([
-      { label: 'Открыть TwitchTune', click: showWindow },
+      { label: 'Открыть BREDIKTUNE', click: showWindow },
       { label: 'Выход', click: () => app.quit() },
     ]));
     tray.on('double-click', showWindow);
@@ -214,7 +214,7 @@ if (!app.requestSingleInstanceLock()) {
       // Confirm the renderer and engine have both started before committing the swap.
       for (let attempt = 0; attempt < 100; attempt++) {
         if (await mainWindow.webContents.executeJavaScript("!!document.querySelector('.app-workspace')")) break;
-        if (attempt === 99) throw new Error('Интерфейс TwitchTune не запустился.');
+        if (attempt === 99) throw new Error('Интерфейс BREDIKTUNE не запустился.');
         await delay(120);
       }
       const state = await (await api('/api/state')).json();
@@ -224,7 +224,7 @@ if (!app.requestSingleInstanceLock()) {
     if (smokeTest) app.quit();
   }).catch((error) => {
     if (closing) return;
-    if (!smokeTest) dialog.showErrorBox('TwitchTune', error.message);
+    if (!smokeTest) dialog.showErrorBox('BREDIKTUNE', error.message);
     app.quit();
   });
 }

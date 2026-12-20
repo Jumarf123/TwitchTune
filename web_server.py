@@ -109,7 +109,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == '/':
             relative = 'index.html'
-        elif path == '/favicon.svg' or path.startswith('/assets/'):
+        elif path in ('/favicon.svg', '/eclipse.png', '/oswald-cyrillic-600-normal.woff2', '/oswald-latin-600-normal.woff2') or path.startswith('/assets/'):
             relative = unquote(path[1:])
         else:
             self.json_response(HTTPStatus.NOT_FOUND, {'error': 'Страница не найдена.'})

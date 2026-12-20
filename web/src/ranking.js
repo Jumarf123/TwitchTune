@@ -16,7 +16,7 @@ export function rankingPeriod(period, streamStart, now = new Date()) {
 }
 
 function comparable(row) {
-  return row.rating_scale === 66 ? row.rating : 11 + (row.rating - 1) * 55 / 9;
+  return row.rating_scale && (row.rating_scale !== 10 || row.review) ? row.rating * 66 / row.rating_scale : 11 + (row.rating - 1) * 55 / 9;
 }
 
 export function rankedRows(rows, { start, end }) {

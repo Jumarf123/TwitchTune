@@ -74,7 +74,7 @@ class TwitchClient:
         self.stopping.clear()
         d = self.check(requests.post(OAUTH+'device', data={'client_id': self.client_id, 'scopes': SCOPE}, timeout=15))
         self.emit('auth', {'code': d['user_code'], 'url': d['verification_uri']})
-        webbrowser.open(d['verification_uri'])
+        getattr(self, 'opener', webbrowser.open)(d['verification_uri'])
         deadline = time.monotonic()+d['expires_in']
         interval = max(1, d.get('interval', 5))
         while time.monotonic() < deadline and not self.stopping.wait(interval):

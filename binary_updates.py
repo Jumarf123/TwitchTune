@@ -83,6 +83,17 @@ def read_manifest(url,cancelled=lambda:False, *, desktop=False):
             if len(pieces)<2 or asset.hostname!='github.com' or not asset.path.startswith('/'+'/'.join(pieces[:2])+'/releases/download/'):
                 raise UpdateError('Файл обновления находится вне настроенного репозитория.')
         elif asset.hostname!=channel.hostname:raise UpdateError('Адрес файла не относится к серверу обновлений.')
+        delta=data.get('delta')
+        if delta is not None:
+            if not isinstance(delta,dict) or not re.fullmatch(r'(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)',str(delta.get('base_version',''))):
+                raise UpdateError('Некорректное описание компактного обновления.')
+            delta_url=https_url(delta.get('url'))
+            delta_asset=urlparse(delta_url)
+            if delta_asset.hostname!=channel.hostname or (channel.hostname=='github.com' and (delta_asset.hostname!='github.com' or
+                    not delta_asset.path.startswith('/'+'/'.join(channel.path.strip('/').split('/')[:2])+'/releases/download/'))):
+                raise UpdateError('Файл компактного обновления находится вне настроенного репозитория.')
+            if not re.fullmatch(r'[a-fA-F0-9]{64}',str(delta.get('sha256',''))) or type(delta.get('size')) is not int or not 0<delta['size']<=MAX_ARCHIVE:
+                raise UpdateError('Некорректная контрольная сумма компактного обновления.')
         return {**data,'sha256':data['sha256'].lower(),'notes':str(data.get('notes') or '')[:5000]}
     except UpdateError:raise
     except Exception:raise UpdateError('Не удалось проверить обновление. Проверь интернет или повтори позже.') from None
@@ -106,6 +117,53 @@ def download_package(manifest,folder,cancelled=lambda:False,progress=lambda *_:N
     finally:partial.unlink(missing_ok=True)
 
 
+def choose_delta(manifest,target):
+    """Select a compact package only when it matches the installed release."""
+    delta=manifest.get('delta') if isinstance(manifest,dict) else None
+    if not isinstance(delta,dict):return manifest
+    try:info=json.loads((Path(target)/'release-info.json').read_text(encoding='utf-8'))
+    except (OSError,ValueError,TypeError):return manifest
+    if not isinstance(info,dict) or info.get('version')!=delta.get('base_version') or delta['size']>=manifest['size']:return manifest
+    return {**manifest,'url':delta['url'],'size':delta['size'],'sha256':delta['sha256'].lower(),'package_kind':'delta'}
+
+
+def restore_file(target,relative,recipe,patch,output,cancelled,budget):
+    """Copy ranges only from the same installed file. -1 marks new bytes."""
+    digest = hashlib.sha256()
+    source = None
+    try:
+        for offset, length in recipe['chunks']:
+            if type(offset) is not int or type(length) is not int or offset < -1 or not 0 < length <= budget:
+                raise UpdateError('Некорректные размеры фрагментов обновления.')
+            budget -= length
+            if offset != -1:
+                if source is None:
+                    path = target
+                    for part in relative.parts:
+                        path = path / part
+                        if path.is_symlink() or getattr(path, 'is_junction', lambda: False)():
+                            raise UpdateError('Нельзя обновить файл по ссылке.')
+                    if not path.is_file() or not path.resolve().is_relative_to(target):
+                        raise UpdateError('Не найден файл установленной версии.')
+                    source = path.open('rb')
+                source.seek(offset)
+            while length:
+                if cancelled():
+                    raise UpdateError('Обновление отменено.')
+                block = (patch if offset == -1 else source).read(min(length, 1024*1024))
+                if not block:
+                    raise UpdateError('Не хватает данных для восстановления файла.')
+                digest.update(block)
+                output.write(block)
+                length -= len(block)
+        if patch.read(1) or digest.hexdigest() != recipe['sha256']:
+            raise UpdateError('Файлы установленной версии изменились.')
+        return budget
+    finally:
+        if source:
+            source.close()
+
+
 def stage_package(archive,target,version,cancelled=lambda:False, *, desktop=False):
     target=Path(target).resolve();version_tuple(version)
     if target==target.parent:raise UpdateError('Помести TwitchTune в отдельную папку перед обновлением.')
@@ -117,8 +175,22 @@ def stage_package(archive,target,version,cancelled=lambda:False, *, desktop=Fals
     stage=Path(tempfile.mkdtemp(prefix='.TwitchTune-update-',dir=target.parent))
     try:
         with zipfile.ZipFile(archive) as zipped:
-            members=zipped.infolist();seen=set()
-            if len(members)>15000 or sum(m.file_size for m in members)>MAX_EXTRACT:raise UpdateError('Сборка обновления слишком большая.')
+            members = zipped.infolist()
+            if len(members)>15000 or sum(m.file_size for m in members)>MAX_EXTRACT:
+                raise UpdateError('Сборка обновления слишком большая.')
+            seen = set()
+            budget = MAX_EXTRACT
+            recipes = None
+            metadata = 'TwitchTune/.delta.json'
+            if metadata in zipped.namelist():
+                if zipped.getinfo(metadata).file_size > 8*1024*1024 or zipped.namelist().count(metadata)!=1:
+                    raise UpdateError('Некорректное описание компактного обновления.')
+                info = json.loads(zipped.read(metadata))
+                current = json.loads((target/'release-info.json').read_text(encoding='utf-8'))
+                recipes = info.get('files')
+                if (info.get('kind') != 'blocks-v1' or info.get('version') != version or
+                    not isinstance(recipes,dict) or current.get('version') != info.get('base_version')):
+                    raise UpdateError('Компактное обновление рассчитано на другую версию.')
             for member in members:
                 path=PurePosixPath(member.filename)
                 reserved={'CON','PRN','AUX','NUL',*(f'COM{i}' for i in range(1,10)),*(f'LPT{i}' for i in range(1,10))}
@@ -129,6 +201,7 @@ def stage_package(archive,target,version,cancelled=lambda:False, *, desktop=Fals
                 if not path.parts or path.parts[0]!='TwitchTune':raise UpdateError('Неверная структура Windows-сборки.')
                 if len(path.parts)==1:continue
                 relative=PurePosixPath(*path.parts[1:])
+                if member.filename==metadata:continue
                 if relative.parts[0] not in units:raise UpdateError('В сборке обнаружены посторонние файлы.')
                 if member.is_dir():continue
                 if relative.name=='release-info.json' and member.file_size>65536:raise UpdateError('Некорректное описание сборки.')
@@ -137,7 +210,18 @@ def stage_package(archive,target,version,cancelled=lambda:False, *, desktop=Fals
                 seen.add(key)
                 if cancelled():raise UpdateError('Обновление отменено.')
                 destination=stage/relative;destination.parent.mkdir(parents=True,exist_ok=True)
-                with zipped.open(member) as source,destination.open('wb') as output:shutil.copyfileobj(source,output)
+                with zipped.open(member) as source,destination.open('wb') as output:
+                    if recipes is None:
+                        shutil.copyfileobj(source,output)
+                    else:
+                        recipe = recipes.pop(member.filename, None)
+                        if not isinstance(recipe, dict):
+                            raise UpdateError('Для файла нет описания изменений.')
+                        budget = restore_file(target,relative,recipe,source,output,cancelled,budget)
+                        if relative.name=='release-info.json' and output.tell()>65536:
+                            raise UpdateError('Некорректное описание сборки.')
+            if recipes:
+                raise UpdateError('Неполный пакет обновления.')
         complete = all((stage/name).is_file() for name in DESKTOP_REQUIRED) if desktop else (stage/'_internal').is_dir()
         if not (stage/'TwitchTune.exe').is_file() or not complete:raise UpdateError('В обновлении нет готовой EXE-сборки.')
         with (stage/'TwitchTune.exe').open('rb') as executable:

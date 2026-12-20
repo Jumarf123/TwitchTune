@@ -509,8 +509,8 @@ class QueueStore:
             self._archive_rated(ident)
             self.db.commit()
 
-    def rate_criteria(self, ident, scores, text_enabled=True, comment=''):
-        total = calculate(scores, text_enabled)
+    def rate_criteria(self, ident, scores, text_enabled=True, comment='', maximum=66):
+        total = calculate(scores, text_enabled, maximum)
         if len(comment) > 2000:
             raise ValueError('Комментарий: максимум 2000 символов.')
         # Store only known criteria; an excluded text score is optional.
@@ -524,17 +524,17 @@ class QueueStore:
                 raise ValueError('Заявка не найдена.')
             if row['album_position']>0:
                 raise ValueError('Оценивается альбом целиком, а не отдельный трек.')
-            self.db.execute('''UPDATE queue SET rating=?, rating_scale=66, rating_details=?, comment=?,
+            self.db.execute('''UPDATE queue SET rating=?, rating_scale=?, rating_details=?, comment=?,
                             rated_at=CASE WHEN rated_at>0 THEN rated_at WHEN finished_at>0 THEN finished_at ELSE ? END
-                            WHERE id=?''', (total, payload, comment.strip(), time.time(), ident))
+                            WHERE id=?''', (total, maximum, payload, comment.strip(), time.time(), ident))
             self._archive_rated(ident)
             self.db.commit()
         return total
 
-    def rate_beat(self, ident, scores, comment=''):
+    def rate_beat(self, ident, scores, comment='', maximum=66):
         from ratings import BEAT_CRITERIA, calculate_beat
 
-        total = calculate_beat(scores)
+        total = calculate_beat(scores, maximum)
         if len(comment) > 2000:
             raise ValueError('Комментарий: максимум 2000 символов.')
         payload = json.dumps({'version': 2, 'mode': 'beat',
@@ -543,9 +543,9 @@ class QueueStore:
             row = self.get(ident)
             if not row or row['album_id']:
                 raise ValueError('Оценка бита доступна для отдельной записи.')
-            self.db.execute('''UPDATE queue SET rating=?, rating_scale=66, rating_details=?, comment=?,
+            self.db.execute('''UPDATE queue SET rating=?, rating_scale=?, rating_details=?, comment=?,
                             rated_at=CASE WHEN rated_at>0 THEN rated_at WHEN finished_at>0 THEN finished_at ELSE ? END
-                            WHERE id=?''', (total, payload, comment.strip(), time.time(), ident))
+                            WHERE id=?''', (total, maximum, payload, comment.strip(), time.time(), ident))
             self._archive_rated(ident)
         return total
 
@@ -681,7 +681,7 @@ class QueueStore:
             return [dict(r) for r in self.db.execute('''SELECT v.viewer_key, v.nickname, v.vip, v.vip_used,
                 COUNT(q.id) AS total, COUNT(q.rating) AS rated,
                 AVG(CASE WHEN q.rating_scale=10 THEN q.rating END) AS average,
-                AVG(CASE WHEN q.rating_scale=66 THEN q.rating
+                AVG(CASE WHEN q.rating_scale>0 AND (q.rating_scale!=10 OR LENGTH(q.rating_details)>0) THEN q.rating*66.0/q.rating_scale
                     WHEN q.rating_scale=10 OR q.rating_scale IS NULL THEN 11.0+(q.rating-1)*55.0/9.0 END) AS average66
                 FROM viewers v LEFT JOIN queue q ON q.viewer_key=v.viewer_key AND q.in_queue=1
                 GROUP BY v.viewer_key HAVING COUNT(q.id)>0 OR v.vip=1

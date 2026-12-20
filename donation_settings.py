@@ -146,7 +146,7 @@ class DonationSettings(QWidget):
         def failed(error):
             self.da_login.setEnabled(True)
             if not self.owner.closing:self.status_labels['donationalerts'].setText(str(error))
-        self.owner.run_async(lambda:authorize(ident,cancelled=self.auth_stop.is_set),done,failed)
+        self.owner.run_async(lambda:authorize(ident,cancelled=self.auth_stop.is_set,opener=self.owner.open_browser_page),done,failed)
 
     def connect_dx(self):
         token=self.dx_token.text().strip() or load_token('donatex')

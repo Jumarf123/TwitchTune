@@ -4,6 +4,7 @@ __pycache__/
 build/
 dist/
 release/
+release-desktop/
 *.spec
 *.sqlite3
 *.sqlite3-*

@@ -1,8 +1,8 @@
-export function totalScore(criteria, scores, textEnabled = true) {
+export function totalScore(criteria, scores, textEnabled = true, maximum = 69) {
   const keys = criteria.map(([key]) => key).filter((key) => key !== 'text' || textEnabled);
   if (!keys.length || keys.some((key) => !Number.isInteger(scores[key]) || scores[key] < 1 || scores[key] > 6)) return null;
   const divisor = keys.length * 6;
-  return Math.floor((66 * keys.reduce((total, key) => total + scores[key], 0) + divisor / 2) / divisor);
+  return Math.floor((maximum * keys.reduce((total, key) => total + scores[key], 0) + divisor / 2) / divisor);
 }
 
 export function clock(seconds) {

@@ -3,14 +3,14 @@ const HOST='com.twitchtune.queue';
 let nativePort=null, sequence=0, running=false, busy=false, last='Расширение выключено';
 const waiting=new Map();
 function status(text){last=text;api.storage.local.set({lastStatus:text}).catch(()=>{});}
-function disconnect(){if(nativePort)nativePort.disconnect();nativePort=null;for(const p of waiting.values()){clearTimeout(p.timer);p.reject(new Error('Связь с TwitchTune потеряна'));}waiting.clear();}
+function disconnect(){if(nativePort)nativePort.disconnect();nativePort=null;for(const p of waiting.values()){clearTimeout(p.timer);p.reject(new Error('Связь с BREDIKTUNE потеряна'));}waiting.clear();}
 function connect(){
  if(nativePort)return;
  nativePort=api.runtime.connectNative(HOST);
  nativePort.onMessage.addListener(m=>{const p=waiting.get(m.requestId);if(p){clearTimeout(p.timer);waiting.delete(m.requestId);m.ok?p.resolve(m):p.reject(new Error(m.error||'Действие недоступно'));}});
- nativePort.onDisconnect.addListener(()=>{const message=api.runtime.lastError?.message;nativePort=null;for(const p of waiting.values()){clearTimeout(p.timer);p.reject(new Error(message||'TwitchTune недоступен'));}waiting.clear();status('Нет связи с TwitchTune. Подключи расширение в настройках программы.');});
+ nativePort.onDisconnect.addListener(()=>{const message=api.runtime.lastError?.message;nativePort=null;for(const p of waiting.values()){clearTimeout(p.timer);p.reject(new Error(message||'BREDIKTUNE недоступен'));}waiting.clear();status('Нет связи с BREDIKTUNE. Подключи расширение в настройках программы.');});
 }
-function native(message){return new Promise((resolve,reject)=>{try{connect();const id=++sequence;const timer=setTimeout(()=>{waiting.delete(id);reject(new Error('TwitchTune не ответил'));},12000);waiting.set(id,{resolve,reject,timer});nativePort.postMessage({...message,requestId:id});}catch(e){reject(e);}});}
+function native(message){return new Promise((resolve,reject)=>{try{connect();const id=++sequence;const timer=setTimeout(()=>{waiting.delete(id);reject(new Error('BREDIKTUNE не ответил'));},12000);waiting.set(id,{resolve,reject,timer});nativePort.postMessage({...message,requestId:id});}catch(e){reject(e);}});}
 function queueChannel(url){try{const u=new URL(url);if(u.protocol!=='https:'||u.hostname!=='www.twitch.tv')return null;return /^\/popout\/([a-z0-9_]+)\/reward-queue\/?$/i.exec(u.pathname)?.[1].toLowerCase()||null;}catch{return null;}}
 async function queueTab(channel){
  const tabs=await api.tabs.query({url:'https://www.twitch.tv/popout/*/reward-queue*'});
@@ -33,7 +33,7 @@ async function tick(){
   catch{outcome={outcome:'not_found',note:'Вкладка закрылась или обновилась'};}
   await native({action:'report',channel:s.channel,id:task.id,lease:task.lease,outcome:outcome.outcome,note:outcome.note||''});
   status(outcome.outcome==='clicked'?'Нажато «Выполнено». Ждём подтверждения Twitch в программе.':outcome.note||'Заказ не найден на странице.');
- }catch(e){status(e.message||'Нет связи с TwitchTune');}
+ }catch(e){status(e.message||'Нет связи с BREDIKTUNE');}
  finally{busy=false;}
 }
 api.runtime.onMessage.addListener((message,sender,sendResponse)=>{

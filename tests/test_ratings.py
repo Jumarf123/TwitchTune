@@ -12,6 +12,25 @@ from ratings import CRITERIA, calculate, details, score_label, summary
 
 
 class RatingsTests(unittest.TestCase):
+    def test_configurable_scale_tracks_and_beats(self):
+        from ratings import BEAT_CRITERIA
+        store=QueueStore(':memory:')
+        self.addCleanup(store.db.close)
+        for maximum in (1,10,67,69,100,10000):
+            track=store.add('https://youtu.be/t'+str(maximum),'listener')
+            scores={key:6 for key,_ in CRITERIA}
+            self.assertEqual(store.rate_criteria(track,scores,maximum=maximum),maximum)
+            self.assertEqual(store.get(track)['rating_scale'],maximum)
+            scores.pop('text')
+            self.assertEqual(store.rate_criteria(track,scores,False,maximum=maximum),maximum)
+            beat=store.add('https://youtu.be/b'+str(maximum),'listener')
+            self.assertEqual(store.rate_beat(beat,{key:6 for key,_ in BEAT_CRITERIA},maximum=maximum),maximum)
+            self.assertEqual(store.get(beat)['rating_scale'],maximum)
+        self.assertEqual(store.profiles()[0]['average66'],66)
+        for invalid in (0,-1,True,1.5,10001):
+            with self.assertRaises(ValueError):
+                calculate(scores,False,invalid)
+
     def test_common_average_counts_only_rated_requests_and_recalculates_after_deletion(self):
         store=QueueStore(':memory:')
         try:

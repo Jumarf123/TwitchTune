@@ -201,7 +201,7 @@ class Main(QMainWindow):
     def __init__(self,smoke_test=False):
         super().__init__()
         self.smoke_test=smoke_test
-        self.setWindowTitle('TwitchTune · ACID DECK')
+        self.setWindowTitle('BREDIKTUNE · ACID DECK')
         self.setWindowIcon(QIcon(str(APP_ICON)))
         self.resize(1280, 800)
         self.setMinimumSize(1040, 700)
@@ -302,10 +302,10 @@ class Main(QMainWindow):
             return
         self.release_notes_pending = False
         dialog = QDialog(self)
-        dialog.setWindowTitle('Что нового в TwitchTune')
+        dialog.setWindowTitle('Что нового в BREDIKTUNE')
         dialog.resize(560, 320)
         layout = QVBoxLayout(dialog)
-        layout.addWidget(self.label(f'TwitchTune {VERSION}', 'section'))
+        layout.addWidget(self.label(f'BREDIKTUNE {VERSION}', 'section'))
         changes = QPlainTextEdit(notes_text(VERSION) or 'Для этой версии список изменений не указан.')
         changes.setReadOnly(True)
         changes.setAccessibleName('Изменения в этой версии')
@@ -537,7 +537,7 @@ class Main(QMainWindow):
         self.vip_remove_button = self.button('Снять VIP',lambda:self.change_vip('remove'),vip_actions)
         self.vip_reset_button = self.button('Обновить VIP',lambda:self.change_vip('reset'),vip_actions)
         profile_lay.addLayout(vip_actions)
-        self.vip_info = self.label('VIP TwitchTune: 3 новых трека с приоритетом. «Обновить VIP» возвращает лимит 3/3.', 'muted')
+        self.vip_info = self.label('VIP BREDIKTUNE: 3 новых трека с приоритетом. «Обновить VIP» возвращает лимит 3/3.', 'muted')
         self.vip_info.setWordWrap(True)
         profile_lay.addWidget(self.vip_info)
         self.tabs.addTab(profile_tab, 'Зрители')
@@ -554,7 +554,7 @@ class Main(QMainWindow):
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(300)
         self.log.setMaximumHeight(90)
-        self.log.setPlaceholderText('Журнал TwitchTune')
+        self.log.setPlaceholderText('Журнал BREDIKTUNE')
         self.log.hide()
         center.addWidget(self.log)
         workspace.addWidget(content, 1)
@@ -688,7 +688,7 @@ class Main(QMainWindow):
         self.button('Отключить', self.stop_private_bot, actions)
         self.button('Прокси Telegram', self.configure_telegram_proxy, actions)
         bot_layout.addLayout(actions)
-        background = QCheckBox('Оставлять TwitchTune и бота в трее при закрытии окна')
+        background = QCheckBox('Оставлять BREDIKTUNE и бота в трее при закрытии окна')
         background.setChecked(bool(self.cfg.get('telegram_keep_running')))
         background.setEnabled(QSystemTrayIcon.isSystemTrayAvailable())
         background.toggled.connect(self.save_background_mode)
@@ -700,6 +700,7 @@ class Main(QMainWindow):
             bot_layout.addWidget(autostart)
         content.addWidget(bot_box)
         bridge_box = QGroupBox('Выполнение заказов Twitch · Расширение')
+        self.extension_settings = bridge_box
         bridge_layout = QVBoxLayout(bridge_box)
         hint = QLabel('Закрывает заказ после полного прослушивания и сохранения оценки. Работает с наградами, созданными на сайте Twitch.\n'
                       'Нужны расширение и открытая очередь заказов. Если точный ID не найден, нажатия не будет.')
@@ -709,10 +710,14 @@ class Main(QMainWindow):
         self.browser_completion_checkbox.toggled.connect(self.set_browser_completion)
         bridge_layout.addWidget(self.browser_completion_checkbox)
         self.browser_picker = QComboBox()
-        for name, key in [('Firefox','firefox'),('Chrome','chrome'),('Edge','edge')]:
+        for name, key in [('Chrome','chrome'),('Edge','edge'),('Firefox','firefox')]:
             self.browser_picker.addItem(name,key)
+        choice = self.cfg.get('bridge_browser') or (self.cfg.get('web_preferences') or {}).get('browser')
+        self.browser_picker.setCurrentIndex(max(0,self.browser_picker.findData(choice)))
+        self.browser_picker.setAccessibleName('Браузер с расширением')
         bridge_layout.addWidget(self.browser_picker)
-        self.button('Подключить расширение',self.install_browser_bridge,bridge_layout)
+        self.button('Подготовить расширение',self.install_browser_bridge,bridge_layout)
+        self.button('Скопировать путь к расширению',lambda: QApplication.clipboard().setText(str(self.extension_path())),bridge_layout)
         self.button('Открыть файлы расширения',self.open_browser_extension,bridge_layout)
         self.button('Открыть очередь Twitch',self.open_twitch_queue,bridge_layout)
         content.addWidget(bridge_box)
@@ -880,7 +885,7 @@ class Main(QMainWindow):
         for speaker in (self.bio_speaker_left, self.bio_speaker_right):
             speaker.setVisible(self.interface_style == 'biohazard')
         deck = {'dark_goth': 'DARK GOTH', 'biohazard': 'BIOHAZARD PSP'}.get(self.interface_style, 'ACID DECK')
-        self.setWindowTitle(f'TwitchTune · {deck}')
+        self.setWindowTitle(f'BREDIKTUNE · {deck}')
         self.wordmark_subtitle.setText(f'{deck}  /  STREAM MUSIC SYSTEM')
         self.palette_options.setVisible(not goth)
         self.show_cover(self.store.get(self.current) if self.current else None)
@@ -1139,7 +1144,7 @@ class Main(QMainWindow):
         pixmap = QPixmap(path) if path else QPixmap()
         if pixmap.isNull() and self.interface_style == 'dark_goth':
             self.cover_badge.setText('TT')
-            self.cover_badge.setToolTip(row['title'] if row else 'TwitchTune')
+            self.cover_badge.setToolTip(row['title'] if row else 'BREDIKTUNE')
             return
         if pixmap.isNull():
             pixmap = QIcon(str(APP_ICON)).pixmap(49, 49)
@@ -1147,7 +1152,7 @@ class Main(QMainWindow):
         if not pixmap.isNull():
             pixmap = pixmap.copy((pixmap.width()-49)//2, (pixmap.height()-49)//2, 49, 49)
         self.cover_badge.setPixmap(pixmap)
-        self.cover_badge.setToolTip(row['title'] if row else 'TwitchTune')
+        self.cover_badge.setToolTip(row['title'] if row else 'BREDIKTUNE')
 
     def ensure_cover(self, row):
         if row.get('cover_path') and Path(row['cover_path']).is_file():
@@ -1206,6 +1211,7 @@ class Main(QMainWindow):
             self.twitch_rewards_connected = str(data).startswith('Подключено')
             self.update_telegram_reward_options()
         elif typ == 'auth':
+            self.device_code = data['code']
             self.log.appendPlainText(f"Открылся Twitch: код {data['code']}")
         elif typ == 'redemption':
             self.redeem(data)
@@ -1219,6 +1225,7 @@ class Main(QMainWindow):
     def make_client(self, client_id):
         client = TwitchClient(client_id, lambda kind, value:
                               self.incoming.emit('twitch', (client, kind, value)))
+        client.opener = self.open_browser_page
         return client
 
     def connect_twitch(self, force=False):
@@ -1238,6 +1245,7 @@ class Main(QMainWindow):
         self.reward_catalog_loaded = False
         if self.client:
             self.client.close()
+        self.device_code = ''
         self.client = self.make_client(self.cfg['client_id'])
         self.login.setEnabled(False)
         self.rewards.setEnabled(False)
@@ -1367,7 +1375,7 @@ class Main(QMainWindow):
                 event['reward'] = reward
                 self.redeem(event)
             else:
-                self.log.appendPlainText('Старая заявка пропущена: эта награда не выбрана в TwitchTune.')
+                self.log.appendPlainText('Старая заявка пропущена: эта награда не выбрана в BREDIKTUNE.')
             self.browser_bridge.acknowledge_history(event['id'], self.client)
 
     def set_browser_completion(self, enabled):
@@ -1378,16 +1386,42 @@ class Main(QMainWindow):
 
     def install_browser_bridge(self):
         try:
-            register_native_host(APP,self.browser_picker.currentData())
+            browser = self.browser_picker.currentData()
+            path = self.extension_path()
+            if not (path/'manifest.json').is_file():
+                raise ValueError('Не найдены файлы расширения. Проверь установку приложения.')
+            register_native_host(APP,browser)
+            self.cfg['bridge_browser'] = browser
+            save_config(APP,self.cfg)
             self.browser_bridge_heartbeat()
-            QMessageBox.information(self,'Расширение TwitchTune',
-                'Связь с браузером установлена. Открой файлы расширения и установи его по инструкции BROWSER_EXTENSION.md. Затем открой очередь Twitch и настрой карточку заказа.')
+            if browser == 'firefox':
+                page = 'about:debugging#/runtime/this-firefox'
+                steps = 'Нажми «Загрузить временное дополнение» и вставь путь к manifest.json через Ctrl+V. После перезапуска Firefox загрузку нужно повторить.'
+                path = path/'manifest.json'
+            else:
+                page = browser+'://extensions'
+                steps = 'Включи режим разработчика, нажми «Загрузить распакованное расширение» и вставь путь к папке через Ctrl+V.'
+            from browser_links import open_extensions
+            QApplication.clipboard().setText(str(path))
+            open_extensions(browser)
+            QMessageBox.information(self,'Расширение BREDIKTUNE',
+                f'Связь настроена, путь скопирован. Если вкладка не открылась, введи {page} в выбранном браузере. {steps} '
+                'Затем включи подтверждение через расширение и нажми «Открыть очередь Twitch». '
+                'На странице очереди открой расширение и нажми «Настроить страницу очереди».')
         except (OSError,ValueError) as exc:
-            QMessageBox.warning(self,'Расширение TwitchTune',str(exc))
+            QMessageBox.warning(self,'Расширение BREDIKTUNE',str(exc))
+
+    def extension_path(self):
+        browser = 'firefox' if self.browser_picker.currentData()=='firefox' else 'chromium'
+        return Path(__file__).resolve().parent/'assets'/'browser-extension'/browser
 
     def open_browser_extension(self):
-        browser = 'firefox' if self.browser_picker.currentData()=='firefox' else 'chromium'
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(__file__).resolve().parent/'assets'/'browser-extension'/browser)))
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.extension_path())))
+
+    def open_browser_page(self, url, browser=None):
+        from browser_links import launch
+        selected = browser or (self.cfg.get('web_preferences') or {}).get('browser', 'default')
+        return launch(url, selected)
 
     def open_twitch_queue(self):
         login = (self.client.user or {}).get('login','') if self.client else ''
@@ -1396,7 +1430,7 @@ class Main(QMainWindow):
             return
         import re
         if re.fullmatch(r'[a-zA-Z0-9_]+',login):
-            QDesktopServices.openUrl(QUrl('https://www.twitch.tv/popout/'+login+'/reward-queue'))
+            self.open_browser_page('https://www.twitch.tv/popout/'+login+'/reward-queue', self.browser_picker.currentData())
 
     def flush_twitch_completions(self):
         if self.cfg.get('browser_completion_enabled'):
@@ -1426,14 +1460,14 @@ class Main(QMainWindow):
             self.connect_twitch(force=True)
             return
         dialog = QDialog(self)
-        dialog.setWindowTitle('Новая награда TwitchTune')
+        dialog.setWindowTitle('Новая награда BREDIKTUNE')
         layout = QVBoxLayout(dialog)
         hint = QLabel('Создаёт новую награду на подключённом канале. После полного прослушивания заказ будет отмечен выполненным.\n'
                       'Старые награды на сайте Twitch останутся без изменений.')
         hint.setWordWrap(True)
         layout.addWidget(hint)
         form = QFormLayout()
-        title = QLineEdit('Трек TwitchTune')
+        title = QLineEdit('Трек BREDIKTUNE')
         title.setMaxLength(45)
         cost = QSpinBox(); cost.setRange(1,1_000_000_000); cost.setValue(1000)
         minutes = QSpinBox(); minutes.setRange(1,90); minutes.setValue(15)
@@ -1936,9 +1970,9 @@ class Main(QMainWindow):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
         tray = QSystemTrayIcon(self.windowIcon(), self)
-        tray.setToolTip('TwitchTune')
+        tray.setToolTip('BREDIKTUNE')
         menu = QMenu(self)
-        menu.addAction('Открыть TwitchTune', self.restore_from_tray)
+        menu.addAction('Открыть BREDIKTUNE', self.restore_from_tray)
         menu.addAction('Выход и остановка бота', self.exit_application)
         tray.setContextMenu(menu)
         tray.activated.connect(self.tray_activated)
@@ -2001,7 +2035,7 @@ class Main(QMainWindow):
         try:
             save_config(APP, self.cfg | {'telegram_proxy': proxy})
         except OSError:
-            QMessageBox.warning(self, 'Прокси Telegram', 'Не удалось сохранить настройки TwitchTune.')
+            QMessageBox.warning(self, 'Прокси Telegram', 'Не удалось сохранить настройки BREDIKTUNE.')
             return
         self.cfg['telegram_proxy'] = proxy
 
@@ -2024,7 +2058,7 @@ class Main(QMainWindow):
         try:
             keyring.set_password('TwitchTune.TelegramMP3', 'bot', token.strip())
         except Exception:
-            self.log.appendPlainText('Токен бота не сохранился. Подключение работает до закрытия TwitchTune.')
+            self.log.appendPlainText('Токен бота не сохранился. Подключение работает до закрытия BREDIKTUNE.')
             return
         self.cfg['telegram_mp3_enabled'] = True
         save_config(APP, self.cfg)
@@ -2336,7 +2370,7 @@ class Main(QMainWindow):
         if profile:
             self.vip_info.setText(f"{profile['nickname']} · VIP: осталось {max(0,3-profile['vip_used'])}/3 приоритетных трека" if profile['vip'] else profile['nickname']+' · обычная очередь')
         else:
-            self.vip_info.setText('VIP TwitchTune: 3 новых трека с приоритетом. Выбери зрителя или добавь его по нику.')
+            self.vip_info.setText('VIP BREDIKTUNE: 3 новых трека с приоритетом. Выбери зрителя или добавь его по нику.')
         if not item:
             return
         for row in self.store.viewer_tracks(item.data(Qt.UserRole)['viewer_key']):
@@ -2357,12 +2391,12 @@ class Main(QMainWindow):
         self.refresh()
 
     def grant_vip_by_name(self):
-        nickname,ok=QInputDialog.getText(self,'VIP TwitchTune','Ник зрителя в Twitch:')
+        nickname,ok=QInputDialog.getText(self,'VIP BREDIKTUNE','Ник зрителя в Twitch:')
         if not ok:return
         try:
             key=self.store.grant_vip(nickname)
         except ValueError as exc:
-            QMessageBox.warning(self,'VIP TwitchTune',str(exc))
+            QMessageBox.warning(self,'VIP BREDIKTUNE',str(exc))
             return
         self.refresh()
         for index in range(self.profiles.count()):
@@ -2738,7 +2772,7 @@ if __name__ == '__main__':
         try:
             instance_lock=acquire_lock(APP/'runtime.lock')
         except BlockingIOError:
-            QMessageBox.information(None,'TwitchTune','TwitchTune уже запущен или сейчас обновляется. Открой существующее окно.')
+            QMessageBox.information(None,'BREDIKTUNE','BREDIKTUNE уже запущен или сейчас обновляется. Открой существующее окно.')
             sys.exit(0)
         window = Main(smoke_test=smoke_test)
         if start_in_tray and not smoke_test:
@@ -2758,7 +2792,7 @@ if __name__ == '__main__':
         except Exception:
             pass
         try:
-            QMessageBox.critical(None, 'TwitchTune не запустился',
+            QMessageBox.critical(None, 'BREDIKTUNE не запустился',
                 'Подробности сохранены в:\n' + str(APP / 'startup_error.txt') + '\n\n' + error[-1200:])
         except Exception:
             pass

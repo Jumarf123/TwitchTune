@@ -186,7 +186,8 @@ export function Review({ row, state, action, showLyrics, onShare, onClose }) {
   const mode = beatAvailable ? draft.mode : 'track';
   const criteria = state.criteria[mode];
   const scores = draft[mode];
-  const total = totalScore(criteria, scores, mode === 'beat' || draft.textEnabled);
+  const maximum = state.preferences.maximum || 66;
+  const total = totalScore(criteria, scores, mode === 'beat' || draft.textEnabled, maximum);
   const archiveGrade = rating(row);
   const set = (name, value) => {
     setSaved(false);
@@ -205,8 +206,8 @@ export function Review({ row, state, action, showLyrics, onShare, onClose }) {
   return <section className="panel review" aria-label="Оценка">
     <div className="panel-bar"><h2><SlidersHorizontal /> Оценка</h2>
       <div className="rating-header-actions">
-        <div className="review-total" style={{ '--score-fill': (total === null ? 0 : total / 66 * 100) + '%' }}>
-          <b>{total ?? '—'}</b><span> / 66</span>
+        <div className="review-total" style={{ '--score-fill': (total === null ? 0 : total / maximum * 100) + '%' }}>
+          <b>{total ?? '—'}</b><span> / {maximum}</span>
         </div>
         {state.preferences.shareCards && archiveGrade &&
           <IconButton icon={Share2} label="Поделиться оценкой" kind="subtle" onClick={() => onShare(row)} />}
@@ -236,10 +237,14 @@ export function Review({ row, state, action, showLyrics, onShare, onClose }) {
           const disabled = key === 'text' && !draft.textEnabled;
           return <div className={'criterion ' + (disabled ? 'disabled' : '')} key={key}>
             <span id={'criterion-' + key}>{title}</span>
-            <div role="group" aria-labelledby={'criterion-' + key} className="score-buttons">
-              {[1, 2, 3, 4, 5, 6].map((value) => <button type="button" key={value} disabled={disabled}
-                aria-label={title + ': ' + value} aria-pressed={scores[key] === value}
-                onClick={() => set(mode, { ...scores, [key]: value })}>{value}</button>)}
+            <div className="grade-slider">
+              <input type="range" min="1" max="6" step="1" disabled={disabled}
+                aria-labelledby={'criterion-' + key} aria-valuetext={scores[key] ? scores[key] + ' из 6' : 'Без оценки'}
+                style={{ '--fill': ((scores[key] || 1) - 1) * 20 + '%' }} value={scores[key] || 1}
+                onClick={e => { if (!edits.current[mode][key]) set(mode, { ...edits.current[mode], [key]: +e.currentTarget.value }); }}
+                onKeyDown={e => { if (e.key === 'Home' || e.key === 'ArrowLeft' && !scores[key]) set(mode, { ...scores, [key]: 1 }); }}
+                onChange={e => set(mode, { ...edits.current[mode], [key]: +e.currentTarget.value })} />
+              <output>{disabled ? '—' : scores[key] || '–'}</output>
             </div>
           </div>;
         })}

@@ -89,13 +89,18 @@ test('Electron hosts the app, uses the Yandex choice and closes its owned engine
     const vk = page.getByRole('heading', { name: /VK МУЗЫКА \/ СВОЙ АККАУНТ/i });
     await vk.waitFor();
     const settings = page.getByRole('main');
+    await settings.getByRole('button', { name: 'Войти в DonationAlerts' }).waitFor();
+    await settings.getByRole('button', { name: 'Подключить DonateX' }).waitFor();
+    if (process.env.TWITCHTUNE_DESKTOP_EXE) {
+      await settings.getByRole('button', { name: 'Проверить обновления' }).waitFor();
+    }
     const yandexOption = page.locator('option').filter({ hasText: /^Яндекс Браузер$/ });
-    const vkSelect = settings.locator('select').filter({ has: yandexOption }).first();
+    const vkSelect = settings.locator('#settings-music select').filter({ has: yandexOption }).first();
     await vkSelect.selectOption({ label: 'Яндекс Браузер' });
     await settings.getByText('Источник входа сохранён. Нажми «Проверить вход».', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Яндекс Музыка', exact: true }).click();
     await page.getByRole('heading', { name: /ЯНДЕКС МУЗЫКА \/ ПРЯМАЯ ЗАГРУЗКА/ }).waitFor();
-    const ytSelect = settings.locator('select').filter({ has: yandexOption }).first();
+    const ytSelect = settings.locator('#settings-music select').filter({ has: yandexOption }).first();
     await ytSelect.selectOption({ label: 'Яндекс Браузер' });
     for (let attempt = 0; attempt < 30; attempt++) {
       if ((await getState()).yandex.mode === 'yandex') break;

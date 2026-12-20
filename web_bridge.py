@@ -1,4 +1,4 @@
-"""Connect the React interface to the existing TwitchTune runtime."""
+"""Connect the React interface to the existing BREDIKTUNE runtime."""
 from collections import OrderedDict
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
@@ -22,7 +22,7 @@ from lyrics_index import PROVIDERS, get_index_key, indexed_links, save_index_key
 from lyrics_rerura import ROOT as RERURA_URL, ReruraVerificationRequired
 from media import recover_soundcloud_artist, soundcloud_lyrics
 from soundcloud_text import lyrics_record
-from ratings import BEAT_CRITERIA, CRITERIA, beat_details, details
+from ratings import checked_maximum, BEAT_CRITERIA, CRITERIA, beat_details, details
 from source_metadata import yandex_reference
 from yandex_direct import check_session
 from web_dialogs import DialogProjection
@@ -192,7 +192,7 @@ class WebBridge(QObject):
         self.imported.connect(self.on_import, Qt.QueuedConnection)
         self.music_panels = {'vk': main.vk_settings, 'yandex': main.yandex_settings_box}
         self.projection = DialogProjection({main.desktop_appearance, main.palette_options, main.binary_updates,
-                                            main.donation_settings, *self.music_panels.values()})
+                                            main.donation_settings, main.extension_settings, *self.music_panels.values()})
         application.installEventFilter(self.projection)
         self.page = 'queue'
         self.album_id = None
@@ -264,6 +264,7 @@ class WebBridge(QObject):
         settings = main.settings_scroll.widget() if self.page == 'settings' else None
         controls, dialog = self.projection.snapshot(settings)
         donations = self.projection.widget(main.donation_settings, root=True) if settings else None
+        extension = self.projection.widget(main.extension_settings, root=True) if settings else None
         updates = self.projection.widget(main.binary_updates, root=True) if settings else None
         music = {key: self.projection.widget(panel, root=True) for key, panel in self.music_panels.items()} if settings else None
         telegram = None
@@ -305,18 +306,22 @@ class WebBridge(QObject):
             'twitch': {
                 'status': main.status.text(), 'connected': main.twitch_rewards_connected,
                 'connecting': not main.login.isEnabled(),
+                'login': (main.client.user or {}).get('login', '') if main.client else '',
+                'code': getattr(main, 'device_code', '') if not main.login.isEnabled() else '',
+                'hasId': bool(main.cfg.get('client_id')),
                 'rewards': [main.rewards.itemText(i) for i in range(main.rewards.count())],
                 'rewardIndex': main.rewards.currentIndex(), 'hasRewards': main.rewards.isEnabled(),
                 'canRefresh': main.reward_refresh_button.isEnabled(),
                 'canConfigure': main.reward_settings_button.isEnabled(),
             },
             'log': main.log.toPlainText().splitlines()[-120:],
-            'settings': controls, 'donationSettings': donations, 'musicSettings': music, 'updates': updates,
+            'settings': controls, 'extensionSettings': extension, 'donationSettings': donations, 'musicSettings': music, 'updates': updates,
             'dialog': dialog, 'telegram': telegram, 'telegramPaused': TELEGRAM_PAUSED,
             'network': {'ruRunning': bool(getattr(main, 'network_route', None) and main.network_route.running)},
             'gemini': {'configured': self.gemini_configured, 'models': MODELS},
             'lyricsIndex': self.index_configured,
-            'preferences': {'theme': theme if theme in THEMES else DEFAULT_THEME,
+            'preferences': {'maximum': prefs.get('maximum', 69), 'setupStep': prefs.get('setupStep', 0),
+                            'browser': prefs.get('browser', 'default'), 'theme': theme if theme in THEMES else DEFAULT_THEME,
                             'motion': motion if motion in ('soft', 'static', 'off') else 'soft',
                             'scene': scene if scene in SCENES else DEFAULT_SCENE,
                             'beat': prefs.get('beat', True) is not False,
@@ -421,8 +426,8 @@ class WebBridge(QObject):
         except (ValueError, TypeError, KeyError, IndexError, LyricsError) as exc:
             self.notify(exc, 'error')
         except Exception:
-            logging.exception('Ошибка команды TwitchTune Web')
-            self.notify('Не удалось выполнить действие. Подробности в консоли TwitchTune.', 'error')
+            logging.exception('Ошибка команды BREDIKTUNE Web')
+            self.notify('Не удалось выполнить действие. Подробности в консоли BREDIKTUNE.', 'error')
         self.publish()
 
     def execute(self, action, data):
@@ -486,6 +491,19 @@ class WebBridge(QObject):
             value = max(0, min(100, int(data['value'])))
             if main.volume.value() != value:
                 main.volume.setValue(value)
+        elif action == 'setup-link':
+            from browser_links import setup_url
+            login = (main.client.user or {}).get('login', '') if main.client else ''
+            if not main.open_browser_page(setup_url(data.get('page'), login)):
+                raise ValueError('Не удалось открыть браузер. Проверь браузер по умолчанию в Windows.')
+        elif action == 'setup-id':
+            import re
+            value = str(data.get('clientId', '')).strip()
+            if not main.login.isEnabled() or not re.fullmatch(r'[A-Za-z0-9]{8,80}', value):
+                raise ValueError('Проверь Client ID в консоли Twitch.')
+            main.cfg['client_id'] = value
+            save_config(APP, main.cfg)
+            main.connect_twitch(force=True)
         elif action == 'prefs':
             self.save_preferences(data)
         elif action == 'gemini-key':
@@ -550,6 +568,7 @@ class WebBridge(QObject):
         main.run_async(lambda: check_session(settings), lambda _: finish(), finish)
 
     def save_rating(self, row, data):
+        maximum = (self.main.cfg.get('web_preferences') or {}).get('maximum', 69)
         scores, comment = data.get('scores'), str(data.get('comment', ''))
         if not isinstance(scores, dict):
             raise ValueError('Заполни включённые критерии.')
@@ -557,15 +576,15 @@ class WebBridge(QObject):
             prefs = self.main.cfg.get('web_preferences') or {}
             if prefs.get('beat') is False:
                 raise ValueError('Оценка битов отключена в настройках.')
-            total = self.main.store.rate_beat(row['id'], scores, comment)
+            total = self.main.store.rate_beat(row['id'], scores, comment, maximum)
         else:
-            total = self.main.store.rate_criteria(row['id'], scores, data.get('textEnabled', True), comment)
+            total = self.main.store.rate_criteria(row['id'], scores, data.get('textEnabled', True), comment, maximum)
         self.main.playback.forget_draft(row['id'])
         self.main.flush_twitch_completions()
         self.main.refresh()
         self.main.load_rating()
-        self.main.log.appendPlainText(f"Сохранено: {row['viewer']} · {total}/66")
-        self.notify(f'Оценка сохранена · {total}/66')
+        self.main.log.appendPlainText(f"Сохранено: {row['viewer']} · {total}/{maximum}")
+        self.notify(f'Оценка сохранена · {total}/{maximum}')
 
     def save_preferences(self, data):
         previous = self.main.cfg.get('web_preferences') or {}
@@ -575,6 +594,21 @@ class WebBridge(QObject):
                 if data[key] not in choices:
                     raise ValueError('Значение настройки недоступно.')
                 current[key] = data[key]
+        if 'maximum' in data:
+            current['maximum'] = checked_maximum(data['maximum'])
+        if 'setupStep' in data:
+            if type(data['setupStep']) is not int or not 0 <= data['setupStep'] <= 8:
+                raise ValueError('Неизвестный шаг настройки.')
+            current['setupStep'] = data['setupStep']
+        if 'browser' in data:
+            if data['browser'] not in ('default', *SESSION_BROWSERS):
+                raise ValueError('Неизвестный браузер.')
+            current['browser'] = data['browser']
+            if not self.main.cfg.get('bridge_browser'):
+                picker = self.main.browser_picker
+                index = picker.findData(data['browser'])
+                if index >= 0:
+                    picker.setCurrentIndex(index)
         for key in ('beat', *OPT_IN):
             if key in data:
                 if type(data[key]) is not bool:
@@ -784,7 +818,7 @@ class WebBridge(QObject):
         key = get_gemini_key()
         use_index = any(getattr(self, 'index_configured', {}).values())
         if not key and not use_index:
-            raise ValueError('Подключи Gemini, Tavily или Serper в настройках TwitchTune.')
+            raise ValueError('Подключи Gemini, Tavily или Serper в настройках BREDIKTUNE.')
         artist = str(data.get('artist', self.lyrics['artist']))[:300].strip()
         title = str(data.get('title', self.lyrics['title']))[:300].strip()
         generation = self.next_lyrics_revision()

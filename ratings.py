@@ -1,4 +1,4 @@
-"""Equal-weight criterion ratings, with exact half-up rounding to 66."""
+"""Equal-weight criterion ratings, with exact half-up rounding."""
 import json
 
 CRITERIA = (('text', 'Текст'), ('beat', 'Бит'), ('flow', 'Флоу'),
@@ -8,12 +8,18 @@ BEAT_CRITERIA = (('melody', 'Мелодия'), ('groove', 'Грув'), ('drums',
                  ('mix', 'Сведение / мастеринг'))
 
 
-def calculate_beat(scores):
+def checked_maximum(value):
+    if type(value) is not int or not 1 <= value <= 10000:
+        raise ValueError('Максимум оценки должен быть целым числом от 1 до 10 000.')
+    return value
+
+
+def calculate_beat(scores, maximum=66):
     if any(type(scores.get(key)) is not int or not 1 <= scores[key] <= 6
            for key, _ in BEAT_CRITERIA):
         raise ValueError('Выбери оценку от 1 до 6 для каждого критерия бита.')
     denominator = len(BEAT_CRITERIA) * 6
-    return (66 * sum(scores[key] for key, _ in BEAT_CRITERIA) + denominator // 2) // denominator
+    return (checked_maximum(maximum) * sum(scores[key] for key, _ in BEAT_CRITERIA) + denominator // 2) // denominator
 
 
 def beat_details(row):
@@ -27,14 +33,14 @@ def beat_details(row):
         return None
 
 
-def calculate(scores, text_enabled=True):
+def calculate(scores, text_enabled=True, maximum=66):
     if type(text_enabled) is not bool:
         raise ValueError('Укажи, оценивается ли текст.')
     active = [key for key, _ in CRITERIA if key != 'text' or text_enabled]
     if any(type(scores.get(key)) is not int or not 1 <= scores[key] <= 6 for key in active):
         raise ValueError('Выбери оценку от 1 до 6 для каждого включённого критерия.')
     denominator = len(active) * 6
-    return (66 * sum(scores[key] for key in active) + denominator // 2) // denominator
+    return (checked_maximum(maximum) * sum(scores[key] for key in active) + denominator // 2) // denominator
 
 
 def details(row):
@@ -54,8 +60,8 @@ def score_label(row):
 
 def rating_out_of_66(row):
     rating = row['rating']
-    if row.get('rating_scale') == 66:
-        return rating
+    if row.get('rating_scale') and (row['rating_scale'] != 10 or row.get('rating_details')):
+        return rating * 66 / row['rating_scale']
     # Match the conversion used for older ratings in viewer profiles.
     return 11 + (rating - 1) * 55 / 9
 

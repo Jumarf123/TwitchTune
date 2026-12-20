@@ -23,6 +23,11 @@ def stamp(root,version,repository):
     channel='https://github.com/'+repository+'/releases/latest/download/latest.json'
     desktop_channel='https://github.com/'+repository+'/releases/latest/download/latest-desktop.json'
     (Path(root)/'release_version.py').write_text('VERSION='+repr(version)+'\nUPDATE_URL='+repr(channel)+'\nDESKTOP_UPDATE_URL='+repr(desktop_channel)+'\n',encoding='utf-8')
+    desktop = Path(root)/'desktop/package.json'
+    if desktop.is_file():
+        config = json.loads(desktop.read_text(encoding='utf-8'))
+        config['version'] = version
+        desktop.write_text(json.dumps(config,indent=2), encoding='utf-8')
     return channel
 
 
@@ -59,11 +64,81 @@ def package_build(folder,output,version,repository,asset_name='TwitchTune-Window
     return archive
 
 
+def chunks(data):
+    # Content boundaries survive insertions in an EXE.
+    start = 0
+    while start < len(data):
+        end = min(start + 256*1024, len(data))
+        marker = data.find(bytes((147,175)), start + 8192, end)
+        if marker >= 0:
+            end = marker + 2
+        yield start, memoryview(data)[start:end]
+        start = end
+
+
+def encode_change(old,new):
+    if old == new:
+        return ([[0,len(new)]] if new else []), b''
+    offsets = {hashlib.sha256(block).digest(): pos for pos,block in chunks(old)}
+    payload = bytearray()
+    ranges = []
+    for _,block in chunks(new):
+        pos = offsets.get(hashlib.sha256(block).digest(), -1)
+        if pos == -1:
+            payload.extend(block)
+        if ranges and ((pos == -1 and ranges[-1][0] == -1) or
+                       (ranges[-1][0] >= 0 and sum(ranges[-1]) == pos)):
+            ranges[-1][1] += len(block)
+        else:
+            ranges.append([pos,len(block)])
+    return ranges,payload
+
+
+def make_delta(folder,previous,output,version,repository,asset_name,manifest_name):
+    """Compare final ZIP layouts, including packaging-time relocations."""
+    version_tuple(version)
+    validate_repository(repository)
+    output = Path(output)
+    manifest_path = output/manifest_name
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    archive = output/asset_name
+    files = {}
+    with zipfile.ZipFile(previous) as old, zipfile.ZipFile(folder) as current:
+        before = json.loads(old.read('TwitchTune/release-info.json'))
+        after = json.loads(current.read('TwitchTune/release-info.json'))
+        base = before['version']
+        if (version_tuple(base) >= version_tuple(version) or after['version'] != version
+                or before['updater'] != after['updater'] or manifest['version'] != version):
+            raise ValueError('Нужны две последовательные сборки одного типа.')
+        with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as zipped:
+            for name in current.namelist():
+                data = current.read(name)
+                original = old.read(name) if name in old.NameToInfo else b''
+                ranges,payload = encode_change(original,data)
+                files[name] = dict(sha256=hashlib.sha256(data).hexdigest(),chunks=ranges)
+                zipped.writestr(name,payload)
+            metadata = dict(kind='blocks-v1',base_version=base,version=version,files=files)
+            zipped.writestr('TwitchTune/.delta.json',json.dumps(metadata,separators=(',',':')))
+    size = archive.stat().st_size
+    if size >= manifest['size']:
+        return 'Full package is smaller'
+    with archive.open('rb') as source:
+        digest = hashlib.file_digest(source,'sha256').hexdigest()
+    channel = 'https://github.com/'+repository+'/releases/download/v'+version+'/'+asset_name
+    manifest['delta'] = dict(base_version=base,url=channel,size=size,sha256=digest)
+    manifest_path.write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding='utf-8')
+    return archive
+
+
 if __name__=='__main__':
-    parser=argparse.ArgumentParser();parser.add_argument('action',choices=('stamp','package'))
+    parser=argparse.ArgumentParser();parser.add_argument('action',choices=('stamp','package','delta'))
     parser.add_argument('--version',required=True);parser.add_argument('--repository',required=True)
     parser.add_argument('--folder',default='dist/TwitchTune');parser.add_argument('--output',default='release')
     parser.add_argument('--asset-name',default='TwitchTune-Windows-x64.zip');parser.add_argument('--manifest-name',default='latest.json')
+    parser.add_argument('--previous',default='')
     args=parser.parse_args();root=Path(__file__).resolve().parents[1]
     if args.action=='stamp':print(stamp(root,args.version,args.repository))
-    else:print(package_build(root/args.folder,root/args.output,args.version,args.repository,args.asset_name,args.manifest_name))
+    elif args.action=='package':print(package_build(root/args.folder,root/args.output,args.version,args.repository,args.asset_name,args.manifest_name))
+    else:
+        if not args.previous:parser.error('--previous обязателен для delta')
+        print(make_delta(root/args.folder,root/args.previous,root/args.output,args.version,args.repository,args.asset_name,args.manifest_name))

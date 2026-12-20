@@ -16,7 +16,7 @@ async function run() {
     electronVersion: require('./package.json').devDependencies.electron,
     asar: true, overwrite: true, prune: false,
     icon,
-    win32metadata: { CompanyName: 'TwitchTune', FileDescription: 'TwitchTune', ProductName: 'TwitchTune' },
+    win32metadata: { CompanyName: 'BREDIKTUNE', FileDescription: 'BREDIKTUNE', ProductName: 'BREDIKTUNE' },
     ignore: (file) => /^\/(?:node_modules|test)(?:\/|$)/.test(file) ||
       /(?:\.test\.cjs|\/package-lock\.json|\/package-win\.cjs)$/.test(file),
     extraResource: [engine, renderer, icon],

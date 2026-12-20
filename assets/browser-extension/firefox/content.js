@@ -147,7 +147,7 @@ async function complete(task){
   if(task.rewardId===''&&card.legacyId!==task.id)throw Error('Точный ID старой заявки больше не виден');
   if(!canComplete(card.button))throw Error('Кнопка выполнения не распознана');
   const permission=await api.runtime.sendMessage({kind:'check',task});
-  if(!permission?.ok||!permission.allowed)throw Error('TwitchTune отозвал или просрочил задание');
+  if(!permission?.ok||!permission.allowed)throw Error('BREDIKTUNE отозвал или просрочил задание');
   // Re-read after asynchronous round trip: Twitch may have virtualized/reused cards.
   list=cards();match=TwitchTuneMatcher.chooseOrder(task,list);
   if(!match.ok)throw Error('Карточка изменилась перед нажатием');
@@ -168,7 +168,7 @@ function calibrate(){
  skipReward.type='button';skipReward.textContent='Название награды вне карточки';
  skipReward.style.cssText='display:block;margin-top:8px;padding:6px 10px;background:#d6f76a;color:#111;border-radius:4px;cursor:pointer';
  const show=text=>{
-  hint.textContent='TwitchTune: '+text+'  Esc — отмена';
+  hint.textContent='BREDIKTUNE: '+text+'  Esc — отмена';
   skipReward.style.display=selected.length===1?'block':'none';
  };
  skipReward.addEventListener('click',()=>{

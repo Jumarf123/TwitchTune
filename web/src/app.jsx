@@ -31,7 +31,7 @@ const isCompactViewport = () => compactViewport.matches;
 async function request(path, options) {
   const response = await fetch(path, options);
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error || 'TwitchTune не ответил.');
+  if (!response.ok) throw new Error(data.error || 'BREDIKTUNE не ответил.');
   return data;
 }
 
@@ -81,7 +81,7 @@ function App() {
           return;
         }
         const model = await response.json();
-        if (!response.ok) throw new Error(model.error || 'TwitchTune не ответил.');
+        if (!response.ok) throw new Error(model.error || 'BREDIKTUNE не ответил.');
         tag = response.headers.get('etag') || '';
         if (alive) {
           const intent = selectionIntent.current;
@@ -218,7 +218,7 @@ function App() {
   const twitchLabel = state?.twitch.connected ? 'Twitch подключён' : state?.twitch.connecting ? 'Вход…' : 'Подключить Twitch';
   const header = <header className="app-header"><div className="header-inner">
     <Logo />
-    {state && <nav className="workspace-nav" aria-label="Разделы TwitchTune">
+    {state && <nav className="workspace-nav" aria-label="Разделы BREDIKTUNE">
       {pages.map(({ id, label, icon: Icon }) =>
         <button type="button" key={id} aria-label={label} title={label} aria-current={id === page ? 'page' : undefined}
           onClick={() => openPage(id)}><Icon size={17} aria-hidden="true" /><span>{label}</span>
@@ -227,7 +227,8 @@ function App() {
     {state && <div className="header-actions">
       <IconButton icon={Terminal} label="Журнал событий" onClick={() => setLogOpen(true)} />
       <Button kind={state.twitch.connected ? 'connected' : 'secondary'} icon={Radio}
-        disabled={state.twitch.connecting} onClick={() => action('connect')}
+        disabled={state.twitch.connecting} onClick={() => state.twitch.hasId === false
+          ? openPage('settings', 'twitch') : action('connect')}
         aria-label={twitchLabel} title={state.twitch.status}>
         <span>{twitchLabel}</span>
       </Button>
@@ -235,7 +236,7 @@ function App() {
   </div></header>;
 
   if (!state) return <div className="app">{header}<main className="loading">
-    <Empty icon={connectionError ? CircleAlert : Radio} title={connectionError ? 'TwitchTune недоступен' : 'Подключаем TwitchTune'}
+    <Empty icon={connectionError ? CircleAlert : Radio} title={connectionError ? 'BREDIKTUNE недоступен' : 'Подключаем BREDIKTUNE'}
       body={connectionError || 'Ожидаем загрузку локальной очереди и настроек.'} />
   </main></div>;
 
@@ -251,7 +252,7 @@ function App() {
   }
   const goSettings = (service) => {
     setSettingsService(service === 'yandex' ? service : 'vk');
-    openPage('settings', service === 'donations' ? service : '');
+    openPage('settings', service === 'donations' ? service : 'music');
   };
   const shared = { state, action, onSelect, goSettings, goAlbums: openAlbum };
   const current = state.now?.album_position ? state.queue.find((row) => row.id === state.currentId) : state.now;
@@ -262,7 +263,7 @@ function App() {
     <PixelBackdrop scene={state.preferences.scene} motion={state.preferences.motion} accent={accent}
       playing={state.player.playing} spectrum={spectrum} />
     {header}
-    {connectionError && <div className="offline" role="status">Соединение с TwitchTune прервано. {connectionError}</div>}
+    {connectionError && <div className="offline" role="status">Соединение с BREDIKTUNE прервано. {connectionError}</div>}
     <div className="app-workspace">
     <main className={'main-layout' + (reviewVisible ? ' has-review' : '') + (page === 'queue' ? ' queue-workspace' : '')}>
       <div className="main-column">
@@ -294,11 +295,12 @@ function App() {
     {resultRow && state.preferences.shareCards &&
       <ResultCard key={resultRow.id} row={resultRow} criteria={state.criteria} theme={themes[theme]}
         onClose={() => setResultRow(null)} />}
-    {state.dialog && <Modal key={state.dialog.id} title={state.dialog.title || 'TwitchTune'} wide
+    {state.dialog && <Modal key={state.dialog.id} title={state.dialog.title || 'BREDIKTUNE'} wide
       onClose={() => control(state.dialog.id, 'reject')}>
       {state.dialog.body.map((node, index) => <Controls key={node?.id ?? index} node={node} control={control} />)}
     </Modal>}
     {artwork && <ArtworkPreview key={artwork.src} artwork={artwork} onClose={() => setArtwork(null)} />}
+
     {notice && notice.id !== dismissed && <div className={'toast ' + notice.kind} role={notice.kind === 'error' ? 'alert' : 'status'}>
       {notice.kind === 'error' ? <CircleAlert size={18} /> : <CircleCheck size={18} />}
       <span>{notice.text}</span><IconButton icon={X} label="Закрыть уведомление"

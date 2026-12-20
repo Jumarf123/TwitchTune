@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowLeft, ArrowUp, AudioLines, ChevronRight, CircleAlert, Crown, Disc3,
-  ExternalLink, FileAudio, FolderOpen, History, Link, ListMusic, Play, Plus, RotateCcw, Search, Settings2, SlidersHorizontal, Trash2, Users } from 'lucide-react';
-import { Artwork, Button, Controls, Empty, IconButton } from './ui';
+  ExternalLink, FileAudio, FolderOpen, History, Link, ListMusic, Play, Plus, Radio, RotateCcw, Search, Settings2, SlidersHorizontal, Trash2, Users } from 'lucide-react';
+import { Artwork, Button, Controls, Empty, IconButton, Modal } from './ui';
 import { backgrounds, pixelScenes, themes } from './themes';
 import { clock, rating, relevantMatch, trackName } from './model';
 
@@ -206,7 +206,7 @@ export function HistoryPage({ state, action, onSelect, goSettings, goAlbums }) {
   const rows = useMemo(() => {
     const filtered = state.history.filter((row) => relevantMatch(row, query));
     if (order === 'top') {
-      const score = (row) => row.rating_scale === 66 ? row.rating : 11 + (row.rating - 1) * 55 / 9;
+      const score = (row) => row.rating_scale && (row.rating_scale !== 10 || row.review) ? row.rating * 66 / row.rating_scale : 11 + (row.rating - 1) * 55 / 9;
       return filtered.filter((row) => row.rating !== null && row.source !== 'Альбом')
         .sort((a, b) => score(b) - score(a));
     }
@@ -257,7 +257,7 @@ export function Profiles({ state, action, onSelect }) {
         <span className="avatar">{row.nickname.slice(0, 2).toUpperCase()}</span>
         <span><strong>{row.nickname}</strong><small>{row.total} заявок · {row.rated} оценено</small></span>
         <span className="viewer-value">{row.vip ? <Crown size={15} /> : null}{row.average66 == null ? '—' :
-          Number(row.average66).toLocaleString('ru', { maximumFractionDigits: 1 }) + ' / 66'} <ChevronRight size={15} /></span>
+          (row.average66 * (state.preferences.maximum || 66) / 66).toLocaleString('ru', { maximumFractionDigits: 1 }) + ' / ' + (state.preferences.maximum || 66)} <ChevronRight size={15} /></span>
       </button></li>)}
     </ul> : <Empty title="Зрители не найдены" icon={Users} />}
     {viewer && <div className="profile-details">
@@ -330,21 +330,96 @@ function LyricsKey({ name, configured, save }) {
   </form>;
 }
 
+
+const steps = [
+  { id: 'twitch', name: 'Twitch', title: 'Подключи свой канал' },
+  { id: 'donations', name: 'Донаты', title: 'Принимай заявки из донатов' },
+  { id: 'extension', name: 'Чат и награды', title: 'Открой чат и выбери награду' },
+  { id: 'vk', name: 'VK Музыка', title: 'Войди в VK Музыку' },
+  { id: 'yandex', name: 'Яндекс Музыка', title: 'Войди в Яндекс Музыку' },
+  { id: 'lyrics', name: 'Тексты и API', title: 'Настрой поиск текстов' },
+  { id: 'appearance', name: 'Оформление', title: 'Выбери фон и цвета' },
+  { id: 'rating', name: 'Оценка и звук', title: 'Задай шкалу оценки' },
+];
+
+function CopyValue({ value }) {
+  const [label, setLabel] = useState('Копировать');
+  useEffect(() => { setLabel('Копировать'); }, [value]);
+  return <div className="control-row"><code>{value}</code>
+    <Button onClick={async () => {
+      try { await navigator.clipboard.writeText(value); setLabel('Скопировано'); }
+      catch { setLabel('Выдели адрес и нажми Ctrl+C'); }
+    }}>{label}</Button></div>;
+}
+
+function Scale({ value, change }) {
+  const [draft, setDraft] = useState(String(value));
+  useEffect(() => setDraft(String(value)), [value]);
+  return <><form className="control-row scale" onSubmit={e => { e.preventDefault(); change({ maximum: Number(draft) }); }}>
+    <label>Максимум баллов <input type="number" min="1" max="10000" step="1" required value={draft}
+      onChange={e => setDraft(e.target.value)} /></label>
+    {[67, 69, 100].map(n => <Button key={n} aria-pressed={value === n} onClick={() => {
+      setDraft(String(n)); change({ maximum: n });
+    }}>{n}</Button>)}
+    <Button type="submit" disabled={Number(draft) === value}>Применить</Button>
+  </form><p className="control-text">Можно задать целое число от 1 до 10 000. Предыдущие оценки останутся на своих шкалах. В рейтинге сравниваются доли от максимума.</p></>;
+}
+
+function TwitchSetup({ twitch, action, link }) {
+  const [clientId, setId] = useState('');
+  return <>
+    <ol className="instructions">
+      <li>Войди в консоль под аккаунтом стримера. Для регистрации нужна двухфакторная аутентификация.</li>
+      <li>Нажми Register Your Application. Придумай уникальное имя, выбери категорию и тип Public. В OAuth Redirect URLs добавь адрес ниже и нажми Add.</li>
+      <li>Нажми Create → Manage. Скопируй Client ID и вставь его сюда. Client Secret не нужен.</li>
+    </ol>
+    <div className="setup-links">{link('twitch', 'Получить Client ID')}<CopyValue value="http://localhost" /></div>
+    <form className="control-row" onSubmit={e => {
+      e.preventDefault();
+      if (clientId.trim()) action('setup-id', { clientId });
+      else action('connect');
+    }}>
+      <input aria-label="Client ID Twitch" placeholder={twitch.hasId ? 'Client ID сохранён' : 'Вставь Client ID Twitch'}
+        value={clientId} autoComplete="off" onChange={e => setId(e.target.value)} />
+      <Button type="submit" icon={Radio} kind="primary" disabled={twitch.connecting || (!clientId.trim() && !twitch.hasId)}>
+        {twitch.connecting ? 'Ожидаем вход' : twitch.hasId ? 'Переподключить Twitch' : 'Войти в Twitch'}</Button>
+    </form>
+    <p role="status">{twitch.status}</p>
+    {twitch.code && !twitch.login && <div className="setup-note">Введи код только на странице Twitch и подтверди вход.
+      <CopyValue value={twitch.code} />{link('activate', 'Открыть ввод кода')}</div>}
+    {twitch.login && <Button onClick={() => action('reward-create')}>Создать награду без расширения</Button>}
+  </>;
+}
+
 export function Settings({ state, action, control, musicService, setMusicService, section, setSection }) {
-  const { preferences } = state;
+  const { preferences, twitch } = state;
+  const modern = preferences.maximum != null;
+  const [step, setStep] = useState(null);
+  const wizard = step !== null;
+  const anchor = useRef(null);
+  const jump = id => document.getElementById('settings-' + id)?.scrollIntoView({ block: 'start' });
   useEffect(() => {
-    if (!section) return;
-    const heading = [...document.querySelectorAll('.integration-settings .setting-group h3')]
-      .find((item) => item.textContent.toLowerCase().includes(section === 'donations' ? 'донат' : 'обновлен'));
-    heading?.closest('.setting-group')?.scrollIntoView({ block: 'start' });
-  }, [section]);
-  const change = (patch) => action('prefs', patch);
-  return <section className="panel library-page settings-page">
-    <div className="section-heading"><h1>Настройки</h1><div className="control-row">
-      <Button icon={Crown} onClick={() => setSection?.('donations')}>Донаты</Button>
-      <Button icon={RotateCcw} onClick={() => setSection?.('updates')}>Обновления</Button>
-    </div></div>
-    <section className="setting-group"><h3>Плеер и результаты</h3>
+    if (!section || !state.settings) return;
+    if (section === 'twitch') go(0);
+    else if (!wizard) jump(section);
+    setSection('');
+  }, [section, Boolean(state.settings), wizard]);
+  useEffect(() => { anchor.current?.scrollIntoView({ block: 'start' }); }, [step]);
+  const change = patch => action('prefs', patch);
+  const go = n => {
+    const next = n >= steps.length ? null : n;
+    setStep(next);
+    change({ setupStep: next ?? 0 });
+  };
+  const link = (page, label) => <Button icon={ExternalLink} onClick={() => action('setup-link', { page })}>{label}</Button>;
+  const browser = <label className="control-field"><span>Браузер для входа и ссылок</span>
+    <select value={preferences.browser} onChange={e => change({ browser: e.target.value })}>
+      <option value="default">По умолчанию в Windows</option>
+      <option value="chrome">Chrome</option><option value="edge">Edge</option>
+      <option value="yandex">Яндекс Браузер</option><option value="opera">Opera</option>
+      <option value="firefox">Firefox</option>
+    </select></label>;
+  const player = <section className="setting-group"><h3>Плеер и результаты</h3>
       <label className="check-row">
         <input type="checkbox" checked={preferences.normalization}
           onChange={(event) => change({ normalization: event.target.checked })} />
@@ -363,26 +438,11 @@ export function Settings({ state, action, control, musicService, setMusicService
         <span>Карточки результатов</span>
       </label>
       <p className="control-text">У сохранённой оценки появится кнопка для выгрузки PNG и копирования результата.</p>
-    </section>
-    <section className="setting-group"><h3>Поиск текстов песен</h3>
-      <p className="control-text">Tavily и Serper находят страницы Genius и ReRuRa. Gemini помогает выбрать совпадение.</p>
-      <LyricsKey name="Google AI Studio" configured={state.gemini?.configured}
-        save={(data) => action('gemini-key', data)} />
-      <LyricsKey name="Tavily" configured={state.lyricsIndex?.tavily}
-        save={(data) => action('lyrics-index-key', { ...data, provider: 'tavily' })} />
-      <LyricsKey name="Serper" configured={state.lyricsIndex?.serper}
-        save={(data) => action('lyrics-index-key', { ...data, provider: 'serper' })} />
-    </section>
-    <section className="setting-group"><h3>Музыкальные сервисы</h3>
-      <p className="control-text">Движок VK и Яндекс Музыки {state.network?.ruRunning ? 'запущен' : 'недоступен'}.
-        Для обхода VPN выбери <code>resources/TwitchTuneWeb/twitchtune_RU.exe</code>.</p>
-      <div className="segment music-services" aria-label="Музыкальный сервис">
-        <Button aria-pressed={musicService === 'vk'} onClick={() => setMusicService('vk')}>VK Музыка</Button>
-        <Button aria-pressed={musicService === 'yandex'} onClick={() => setMusicService('yandex')}>Яндекс Музыка</Button>
-      </div>
-      <Controls node={state.musicSettings?.[musicService]} control={control} />
-    </section>
-    <section className="setting-group"><h3>Оформление</h3>
+    </section>;
+  const rating = <section className="setting-group"><h3>Оценка</h3>{modern && <Scale value={preferences.maximum} change={change} />}<label className="check-row">
+      <input type="checkbox" checked={preferences.beat} onChange={(event) => change({ beat: event.target.checked })} />Показывать «Трек / Бит»
+    </label></section>;
+  const appearance = <section className="setting-group"><h3>Оформление</h3>
       <div className="swatches">{Object.entries(themes).map(([id, theme]) => <button type="button" key={id}
         aria-pressed={preferences.theme === id} onClick={() => change({ theme: id })}>
         <i style={{ background: theme.accent }} />{theme.label}
@@ -396,11 +456,92 @@ export function Settings({ state, action, control, musicService, setMusicService
         onChange={(event) => change({ motion: event.target.value })}>
         {Object.entries(backgrounds).map(([id, item]) => <option key={id} value={id}>{item.label}</option>)}
       </select></label>
-    </section>
-    <section className="setting-group"><h3>Оценка</h3><label className="check-row">
-      <input type="checkbox" checked={preferences.beat} onChange={(event) => change({ beat: event.target.checked })} />Показывать «Трек / Бит»
-    </label></section>
+    </section>;
+  const lyrics = <section className="setting-group"><h3>Поиск текстов песен</h3>
+      <p className="control-text">Tavily и Serper находят страницы Genius и ReRuRa. Gemini помогает выбрать совпадение.</p>
+      <LyricsKey name="Google AI Studio" configured={state.gemini?.configured}
+        save={(data) => action('gemini-key', data)} />
+      <LyricsKey name="Tavily" configured={state.lyricsIndex?.tavily}
+        save={(data) => action('lyrics-index-key', { ...data, provider: 'tavily' })} />
+      <LyricsKey name="Serper" configured={state.lyricsIndex?.serper}
+        save={(data) => action('lyrics-index-key', { ...data, provider: 'serper' })} />
+    </section>;
+  const music = <section className="setting-group"><h3>Музыкальные сервисы</h3>
+      <p className="control-text">Движок VK и Яндекс Музыки {state.network?.ruRunning ? 'запущен' : 'недоступен'}.
+        Для обхода VPN выбери <code>resources/TwitchTuneWeb/twitchtune_RU.exe</code>.</p>
+      {!wizard && <div className="segment music-services" aria-label="Музыкальный сервис">
+        <Button aria-pressed={musicService === 'vk'} onClick={() => setMusicService('vk')}>VK Музыка</Button>
+        <Button aria-pressed={musicService === 'yandex'} onClick={() => setMusicService('yandex')}>Яндекс Музыка</Button>
+      </div>}
+      <Controls node={state.musicSettings?.[wizard ? steps[step].id : musicService]} control={control} />
+    </section>;
+  const donations = <Controls node={state.donationSettings} control={control} />;
+  const extension = <Controls node={state.extensionSettings} control={control} />;
+  if (wizard) {
+    const { id, title } = steps[step];
+    const last = step === steps.length - 1;
+    return <section className="panel library-page settings-page setup-wizard" ref={anchor}>
+      <div className="section-heading"><h1>Настроить приложение</h1>
+        <Button onClick={() => setStep(null)}>Закрыть и продолжить позже</Button></div>
+      <div className="setup-progress"><span style={{ width: ((step + 1) / steps.length * 100) + '%' }} /></div>
+      <div className="setup-grid">
+        <div className="step-index">{steps.map((item, i) => <button type="button" key={item.id}
+          aria-current={i === step ? 'step' : undefined} onClick={() => go(i)}>{item.name}</button>)}
+          {browser}
+          <small>Если браузер не найден, откроется системный.</small>
+        </div>
+        <div className="step-body" key={id}>
+          <div className="setup-eyebrow">Шаг {step + 1} из {steps.length}</div>
+          <h2 className="setup-title">{title}</h2>
+          {id === 'twitch' && <TwitchSetup twitch={twitch} action={action} link={link} />}
+          {id === 'donations' && <>
+            <p>Выбери один сервис или подключи оба. Задай цену за трек в рублях. Попроси зрителя вставить ссылку в сообщение доната.</p>
+            <div className="setup-note"><b>DonationAlerts</b>Зарегистрируй приложение. Вставь Redirect URI, скопируй числовой Client ID в поле ниже и нажми «Войти в DonationAlerts».
+              <CopyValue value="http://127.0.0.1:8765/callback" />{link('da', 'Приложения DonationAlerts')}</div>
+            <div className="setup-note"><b>DonateX</b>В настройках открой «API и доступ». Вставь External token в поле DonateX и нажми «Подключить DonateX».
+              <div className="setup-links">{link('dx', 'Кабинет DonateX')}{link('dx-help', 'Где взять токен')}</div></div>
+            {donations}</>}
+          {id === 'extension' && <>
+            <div className="control-row">{twitch.login ? link('chat', 'Открыть чат канала') : <Button onClick={() => go(0)}>Сначала войди в Twitch</Button>}</div>
+            <p>Для заказов за баллы создай награду здесь. Введи название, стоимость и лимит трека. После выдачи разрешений повтори создание, если Twitch попросит. Подтверждение работает без расширения.</p>
+            <div className="control-row"><Button disabled={!twitch.login} onClick={() => action('reward-create')}>Создать награду</Button>
+              <Button disabled={!twitch.canConfigure} onClick={() => action('rewards')}>Выбрать награды</Button></div>
+            <details><summary>Уже есть награда с сайта Twitch? Настроить расширение</summary>
+              <ol className="instructions"><li>Выбери Chrome или Edge ниже и нажми «Подготовить расширение».</li>
+                <li>На вкладке расширений включи режим разработчика и выбери «Загрузить распакованное расширение».</li>
+                <li>Если вкладка не открылась, введи адрес ниже вручную. Программа уже скопировала путь. Нажми Ctrl+V в окне выбора папки и подтверди.</li>
+                <li>Включи подтверждение через расширение и оставь открытую вкладку очереди. Для Opera и Яндекс Браузера используй награду из приложения.</li></ol>
+              <div className="setup-links"><CopyValue value="chrome://extensions" /><CopyValue value="edge://extensions" /></div>
+              {extension}</details></>}
+          {(id === 'vk' || id === 'yandex') && <>
+            <p>Открой сервис и войди в свой аккаунт. Выбери тот же браузер в источнике входа ниже и нажми «Проверить вход». Если браузер ограничивает доступ к профилю, можно выбрать другой источник или вернуться позже.</p>
+            {link(id, 'Открыть ' + steps[step].name)}{music}</>}
+          {id === 'lyrics' && <>
+            <p>В Google AI Studio нажми Create API key и выбери проект. Для поиска страниц можно добавить Tavily или Serper. Скопируй ключ из личного кабинета, вставь в соответствующее поле и сохрани. Ключи можно пропустить.</p>
+            <div className="setup-links">{link('gemini', 'Ключ Gemini')}{link('tavily', 'Ключ Tavily')}{link('serper', 'Ключ Serper')}</div>
+            {lyrics}</>}
+          {id === 'appearance' && appearance}
+          {id === 'rating' && <>{rating}{player}</>}
+          <div className="setup-footer"><Button disabled={!step} onClick={() => go(step - 1)}>Назад</Button>
+            <Button kind="subtle" onClick={() => go(step + 1)}>Пропустить шаг</Button>
+            <Button kind="primary" onClick={() => go(step + 1)}>{last ? 'Готово' : 'Дальше'}</Button></div>
+        </div>
+      </div>
+    </section>;
+  }
+  return <section className="panel library-page settings-page" ref={anchor}>
+    <div className="section-heading"><div><h1>Настройки</h1><p>Плеер, оформление и подключения</p></div><div className="control-row">
+      {modern && <Button icon={Settings2} kind="primary" onClick={() => go(steps[preferences.setupStep] ? preferences.setupStep : 0)}>Настроить приложение</Button>}
+      <Button icon={Crown} onClick={() => jump('donations')}>Донаты</Button>
+      <Button icon={RotateCcw} onClick={() => jump('updates')}>Обновления</Button>
+    </div></div>
+    <div id="settings-updates"><Controls node={state.updates} control={control} /></div>
+    {rating}{player}
+    <div id="settings-donations">{donations}</div>
+    <div id="settings-music">{music}</div>
+    {modern && <section className="setting-group">{browser}</section>}
+    {lyrics}{appearance}{extension}
     <div className="integration-settings"><Controls node={state.settings} control={control} /></div>
-    <div className="settings-footer"><Button kind="danger-text" onClick={() => action('quit')}>Завершить TwitchTune</Button></div>
+    <div className="settings-footer"><Button kind="danger-text" onClick={() => action('quit')}>Завершить BREDIKTUNE</Button></div>
   </section>;
 }

@@ -63,7 +63,7 @@ function resultPng(result, theme) {
       return;
     }
     const entries = [
-      ['TwitchTune', 24, theme.accent, 700, 19],
+      ['BREDIKTUNE', 24, theme.accent, 700, 19],
       [result.title, 47, '#f5f3fa', 700, 8],
       [result.artist, 26, '#c6c2ce', 400, 12],
       [result.mode + ' · ' + result.total, 42, theme.accent, 700, 21],
@@ -118,7 +118,7 @@ export function ResultCard({ row, criteria, theme, onClose }) {
       const download = document.createElement('a');
       const object = URL.createObjectURL(blob);
       download.href = object;
-      download.download = 'TwitchTune — ' + result.title.replace(/[<>:"/\\|?*\u0000-\u001f]/gu, '_').slice(0, 80) + '.png';
+      download.download = 'BREDIKTUNE — ' + result.title.replace(/[<>:"/\\|?*\u0000-\u001f]/gu, '_').slice(0, 80) + '.png';
       download.click();
       setTimeout(() => URL.revokeObjectURL(object), 3000);
       setNotice('PNG готов.');
