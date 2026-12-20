@@ -258,7 +258,7 @@ button.artwork:is(:hover, :focus-visible) .artwork-zoom { opacity: 1; }
 .viewer-list:not(.album-list) li > button > span:nth-child(2) {
   min-width: 0; display: flex; flex-direction: column; gap: 3px;
 }
-.track-title strong, .track-title span, .record-name strong, .record-name span, .review-target strong, .row-action-top strong,
+.track-title strong, .track-title span, .record-name strong, .record-name span, .review-target strong, .review-target span, .row-action-top strong,
 .viewer-list strong { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
 .track-title span, .record-name span, .review-target span, .row-action-top span, .viewer-list small { color: var(--muted); font-size: .8125rem; }
 .track-title strong { font-size: .9375rem; font-weight: 650; }
@@ -327,14 +327,16 @@ button.artwork:is(:hover, :focus-visible) .artwork-zoom { opacity: 1; }
 .review .panel-bar h2 { font-size: 1.15rem; text-shadow: 0 1px 2px #000; }
 .review-form { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; flex: 1 1 auto; min-height: 0; }
 .review-inputs {
-  display: grid; align-content: start; gap: 8px; flex: 1 1 auto; min-height: 0; overflow: auto;
+  /* The title must never set the minimum width of the column shared by all controls. */
+  display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 8px;
+  flex: 1 1 auto; min-height: 0; overflow: auto;
   overscroll-behavior: contain; padding: 9px; border: 1px solid #080b06; border-radius: 8px;
   background: linear-gradient(180deg, var(--surface), var(--base)); box-shadow: var(--well-shadow);
 }
 .review-mode { display: grid; gap: 7px; }
 .review-check-short { display: none; }
 .review-form .save-score { min-height: 35px; flex-shrink: 0; }
-.review-target { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.review-target { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 8px; }
 .review-target strong { font-size: 1rem; }
 .segment { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px; padding: 3px; border-radius: 8px;
   background: var(--base); border: 1px solid var(--edge); box-shadow: var(--well-shadow); }

@@ -189,6 +189,9 @@ export function Review({ row, state, action, showLyrics, onShare, onClose }) {
   const maximum = state.preferences.maximum || 66;
   const total = totalScore(criteria, scores, mode === 'beat' || draft.textEnabled, maximum);
   const archiveGrade = rating(row);
+  const reviewTitle = trackName(row);
+  const reviewInfo = [row?.viewer, archiveGrade && 'Сохранено ' + archiveGrade, row?.review?.mode === 'beat' && 'Бит']
+    .filter(Boolean).join(' · ');
   const set = (name, value) => {
     setSaved(false);
     touched.current = true;
@@ -216,8 +219,8 @@ export function Review({ row, state, action, showLyrics, onShare, onClose }) {
     </div>
     {row ? <form className="review-form" onSubmit={save}>
       <div className="review-inputs">
-      <div className="review-target"><div><strong title={row.title}>{trackName(row)}</strong>
-        <span>{row.viewer}{archiveGrade && ' · Сохранено ' + archiveGrade}{row.review?.mode === 'beat' && ' · Бит'}</span></div>
+      <div className="review-target"><div><strong title={reviewTitle}>{reviewTitle}</strong>
+        <span title={reviewInfo}>{reviewInfo}</span></div>
         {mode === 'track' && row.source !== 'Альбом' && row.id !== state.now?.id &&
           <IconButton icon={BookOpen} label="Текст песни" onClick={() => showLyrics(row)} />}
       </div>

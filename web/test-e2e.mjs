@@ -439,14 +439,33 @@ test('production browser: import, playback, original review, beat, lyrics, histo
     assert(await queue().getByRole('button', { name: 'Проверить и повторить' }).isDisabled());
 
     const longTitle = 'A'.repeat(135);
+    await page.getByRole('textbox', { name: 'Ник зрителя', exact: true }).fill('W'.repeat(90));
     await page.getByLabel('Файлы MP3').setInputFiles({ name: longTitle + '.mp3', mimeType: 'audio/mpeg', buffer: fixture });
     await review().getByText(longTitle, { exact: true }).waitFor();
     const reviewFits = () => page.evaluate(() => {
       const review = document.querySelector('.review');
-      return review.scrollWidth <= review.clientWidth + 2 && document.documentElement.scrollWidth <= innerWidth;
+      const inputs = review.querySelector('.review-inputs');
+      const save = review.querySelector('.save-score').getBoundingClientRect();
+      const dock = document.querySelector('.player-dock').getBoundingClientRect();
+      return review.scrollWidth <= review.clientWidth + 2 && document.documentElement.scrollWidth <= innerWidth &&
+        inputs.scrollWidth <= inputs.clientWidth + 1 && save.bottom <= dock.top &&
+        [...inputs.querySelectorAll('.grade-slider, .review-target button, .comment textarea')].every(node => {
+          const bounds = node.getBoundingClientRect();
+          const left = inputs.getBoundingClientRect().left + inputs.clientLeft;
+          return bounds.left >= left - 1 && bounds.right <= left + inputs.clientWidth + 1;
+        });
     });
-    assert.equal(await reviewFits(), true);
-
+    for (const viewport of [{ width: 1365, height: 653 }, { width: 850, height: 540 },
+      { width: 345, height: 410 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(viewport);
+      if (viewport.width <= 640) await queue().getByRole('button', { name: 'Оценка', exact: true }).click();
+      await review().getByText(longTitle, { exact: true }).waitFor();
+      assert(await reviewFits(), JSON.stringify({ viewport, widths: await review().locator('.review-inputs')
+        .evaluate(el => [el.scrollWidth, el.clientWidth]) }));
+      if (viewport.width <= 640) await review().getByRole('button', { name: 'Скрыть оценку' }).click();
+    }
+    await page.setViewportSize({ width: 1365, height: 653 });
+    await page.getByRole('textbox', { name: 'Ник зрителя', exact: true }).fill('web_tester');
     await queue().getByRole('button', { name: 'Воспроизвести Сигнал', exact: true }).click();
     await player().getByRole('button', { name: 'Пауза', exact: true }).waitFor();
     await player().getByRole('slider', { name: 'Позиция воспроизведения' }).press('End');
