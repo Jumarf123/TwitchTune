@@ -456,13 +456,15 @@ class WebBridge(QObject):
             main.add_manual()
         elif action == 'select':
             self.select(ident)
-        elif action in ('play', 'find', 'retry', 'finish', 'delete', 'restore', 'move'):
+        elif action == 'move':
+            main.store.move(ident, data.get('delta'), anchor=data.get('anchor'), after=data.get('after', False))
+            main.refresh()
+        elif action in ('play', 'find', 'retry', 'finish', 'delete', 'restore'):
             row = self.select(ident)
             actions = {'play': lambda: main.play_row(row), 'find': main.find_version,
                        'retry': main.retry_selected, 'finish': main.skip_selected,
-                       'delete': lambda: main.confirm_delete_request(row), 'restore': main.restore_history,
-                       'move': lambda: main.move(-1 if data.get('delta') == -1 else 1)}
-            if action in ('find', 'retry', 'finish', 'move') and row['status'] in ('Прослушано', 'Пропущено'):
+                       'delete': lambda: main.confirm_delete_request(row), 'restore': main.restore_history}
+            if action in ('find', 'retry', 'finish') and row['status'] in ('Прослушано', 'Пропущено'):
                 raise ValueError('Действие доступно для активной заявки.')
             actions[action]()
         elif action == 'rate':

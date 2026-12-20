@@ -135,6 +135,35 @@ class HistoryTests(unittest.TestCase):
             finally:
                 store.db.close()
 
+    def test_drag_moves_relative_to_active_tracks_and_survives_restart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'queue.db'
+            store = QueueStore(path)
+            try:
+                a, b, archive, c, d = [store.add('https://youtu.be/' + key) for key in 'abcde']
+                store.update(archive, status='Прослушано')
+                store.update(b, status='Играет')
+                positions = [row['position'] for row in store.rows('active')]
+                store.move(a, anchor=d, after=True)
+                self.assertEqual([r['id'] for r in store.rows('active')], [b, c, d, a])
+                store.move(d, anchor=b)
+                store.move(c, anchor=c)
+                store.move(d, -1)
+                store.move(a, 1)
+                for target in [archive, 'missing']:
+                    with self.assertRaises(ValueError):
+                        store.move(b, anchor=target)
+                self.assertEqual(store.get(b)['status'], 'Играет')
+                self.assertEqual([row['position'] for row in store.rows('active')], positions)
+            finally:
+                store.db.close()
+            reopened = QueueStore(path)
+            try:
+                self.assertEqual([r['id'] for r in reopened.rows('active')], [d, b, c, a])
+                self.assertEqual([r['id'] for r in reopened.rows('history')], [archive])
+            finally:
+                reopened.db.close()
+
     def test_movement_skips_archived_tracks(self):
         with tempfile.TemporaryDirectory() as folder:
             store = QueueStore(Path(folder) / 'queue.db')

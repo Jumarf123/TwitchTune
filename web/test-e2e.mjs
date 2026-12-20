@@ -631,3 +631,71 @@ test('opt-in audio, draft recovery after a process crash, and a shareable result
     await rm(profile, { recursive: true, force: true, maxRetries: 6 });
   }
 });
+
+test('drop MP3 files and reorder the queue without interrupting playback', { timeout: 60000 }, async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'twitchtune-queue-test-'));
+  const { child, ready, diagnostics } = engine(profile);
+  let browser;
+  try {
+    const url = await ready;
+    browser = await chromium.launch({ headless: true, ...(process.platform === 'win32' ? { channel: 'chrome' } : {}) });
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    page.setDefaultTimeout(9000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(url);
+    await page.getByLabel('Ник зрителя').fill('drag_viewer');
+    const dataTransfer = await page.evaluateHandle(bytes => {
+      const transfer = new DataTransfer();
+      for (const name of ['Один.mp3', 'лишний.txt', 'Два.MP3', 'Три.mp3']) {
+        transfer.items.add(new File([new Uint8Array(bytes)], name));
+      }
+      return transfer;
+    }, [...fixture]);
+    await page.dispatchEvent('.app-header', 'dragover', { dataTransfer });
+    await page.locator('.mp3-drop').waitFor();
+    await page.dispatchEvent('.app-header', 'drop', { dataTransfer });
+    await page.locator('.mp3-drop').waitFor({ state: 'hidden' });
+    await page.getByRole('alert').filter({ hasText: '3 из 4' }).waitFor();
+    const button = name => page.getByRole('button', { name, exact: true });
+    await button('Закрыть уведомление').click();
+    const rows = page.locator('.queue-scroll .track-row');
+    const order = titles => page.waitForFunction(expected =>
+      [...document.querySelectorAll('.queue-scroll .track-title strong')].map(el => el.textContent).join() === expected, titles);
+    const state = () => page.evaluate(() => fetch('/api/state').then(r => r.json()));
+    await order('Один,Два,Три');
+    assert((await state()).queue.every(row => row.viewer === 'drag_viewer'));
+    assert(await button('Поднять Один').isDisabled());
+    assert(await button('Опустить Три').isDisabled());
+    await button('Опустить Один').click();
+    await order('Два,Один,Три');
+    await button('Поднять Один').click();
+    await order('Один,Два,Три');
+    await button('Воспроизвести Два').click();
+    await button('Пауза').waitFor();
+    const before = await state();
+    const last = rows.last();
+    await rows.first().locator('.track-grip').dragTo(last, {
+      targetPosition: { x: 100, y: (await last.boundingBox()).height - 5 },
+    });
+    await order('Два,Три,Один');
+    await last.locator('.track-select').dragTo(rows.first(), { targetPosition: { x: 100, y: 5 } });
+    await order('Один,Два,Три');
+    const after = await state();
+    assert.equal(after.selected.id, before.selected.id);
+    assert.equal(after.currentId, before.currentId);
+    assert(after.player.playing);
+    await page.setViewportSize({ width: 360, height: 720 });
+    assert(await rows.first().evaluate(row => row.scrollWidth <= row.clientWidth && row.getBoundingClientRect().right <= innerWidth));
+    assert.deepEqual(errors, []);
+    assert(!diagnostics().includes('Traceback'), diagnostics());
+  } finally {
+    if (browser) await browser.close();
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise(resolve => child.once('exit', resolve));
+      child.kill();
+      await exited;
+    }
+    await rm(profile, { recursive: true, force: true, maxRetries: 6 });
+  }
+});

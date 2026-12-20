@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
-import { CircleAlert, CircleCheck, Disc3, History, ListMusic, Radio, Settings, Terminal, Trophy, Users, X } from 'lucide-react';
+import { CircleAlert, CircleCheck, Disc3, FileAudio, History, ListMusic, Radio, Settings, Terminal, Trophy, Users, X } from 'lucide-react';
 import { Albums, HistoryPage, Profiles, Queue, Settings as SettingsPage } from './library';
 import { Ranking } from './ranking.jsx';
 import { ResultCard } from './result-card';
@@ -55,6 +55,8 @@ function App() {
   const [resultRow, setResultRow] = useState(null);
   const [logOpen, setLogOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [viewer, setViewer] = useState('');
+  const [fileHover, setFileHover] = useState(false);
   const pending = useRef(Promise.resolve());
   const selectionIntent = useRef(null);
   const theme = state?.preferences.theme || defaultTheme;
@@ -157,6 +159,12 @@ function App() {
 
   const notice = localNotice || state?.feedback;
   useEffect(() => {
+    // A batch summary supersedes the last individual MP3 confirmation.
+    if (localNotice?.id.startsWith('import-') && state?.feedback?.text === 'MP3 добавлен в очередь') {
+      setDismissed(state.feedback.id);
+    }
+  }, [localNotice, state?.feedback?.id]);
+  useEffect(() => {
     if (!notice) return;
     const timeout = window.setTimeout(() => {
       if (localNotice) setLocalNotice(null);
@@ -187,21 +195,28 @@ function App() {
     setLyricsRow(null);
   }
 
-  async function upload(files, viewer) {
-    if (!files.length || uploading) return;
+  const upload = useCallback(async (files) => {
+    if (uploading) return showError('Дождись завершения импорта MP3.');
+    if (!files.length) return showError('Перетащи файлы MP3 из Проводника.');
     setUploading(true);
     const errors = [];
+    let importedCount = 0;
     let importedId;
     await pending.current;
     for (const file of files) {
+      if (!/\.mp3$/i.test(file.name)) {
+        errors.push(file.name + ' — поддерживается только MP3.');
+        continue;
+      }
       try {
         const imported = await request('/api/import-mp3', {
           method: 'POST',
           headers: { 'Content-Type': 'application/octet-stream',
-            'X-File-Name': encodeURIComponent(file.name), 'X-Viewer': encodeURIComponent(viewer) },
+            'X-File-Name': encodeURIComponent(file.name), 'X-Viewer': encodeURIComponent(page === 'queue' ? viewer : '') },
           body: file,
         });
         importedId = imported.id;
+        importedCount++;
       } catch (error) {
         errors.push(file.name + ' — ' + error.message);
       }
@@ -212,8 +227,45 @@ function App() {
       await action('select', { id: importedId });
     }
     setUploading(false);
-    if (errors.length) showError(errors.slice(0, 5).join('\n'));
-  }
+    if (errors.length || files.length > 1) {
+      const summary = 'Добавлено в очередь: ' + importedCount + ' из ' + files.length;
+      setLocalNotice({ id: 'import-' + Date.now(), kind: errors.length ? 'error' : 'success',
+        text: [summary, ...errors.slice(0, 3)].join('\n') });
+    }
+  }, [action, page, showError, uploading, viewer]);
+
+  useEffect(() => {
+    const reset = () => setFileHover(false);
+    function over(event) {
+      if (!event.dataTransfer.types.includes('Files')) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+      setFileHover(true);
+    }
+    function leave(event) {
+      if (!event.relatedTarget) reset();
+    }
+    function drop(event) {
+      reset();
+      if (!event.dataTransfer.types.includes('Files')) return;
+      event.preventDefault();
+      upload([...event.dataTransfer.files]);
+    }
+    window.addEventListener('dragenter', over);
+    window.addEventListener('dragover', over);
+    window.addEventListener('dragleave', leave);
+    window.addEventListener('drop', drop);
+    window.addEventListener('dragend', reset);
+    window.addEventListener('blur', reset);
+    return () => {
+      window.removeEventListener('dragenter', over);
+      window.removeEventListener('dragover', over);
+      window.removeEventListener('dragleave', leave);
+      window.removeEventListener('drop', drop);
+      window.removeEventListener('dragend', reset);
+      window.removeEventListener('blur', reset);
+    };
+  }, [upload]);
 
   const twitchLabel = state?.twitch.connected ? 'Twitch подключён' : state?.twitch.connecting ? 'Вход…' : 'Подключить Twitch';
   const header = <header className="app-header"><div className="header-inner">
@@ -263,11 +315,16 @@ function App() {
     <PixelBackdrop scene={state.preferences.scene} motion={state.preferences.motion} accent={accent}
       playing={state.player.playing} spectrum={spectrum} />
     {header}
+    {fileHover && <div className="mp3-drop" role="status">
+      <FileAudio size={36} aria-hidden="true" />
+      <strong>{uploading ? 'Идёт импорт MP3…' : 'Отпусти, чтобы добавить в очередь'}</strong>
+      <span>{uploading ? 'Дождись завершения импорта' : 'Один или несколько файлов MP3'}</span>
+    </div>}
     {connectionError && <div className="offline" role="status">Соединение с BREDIKTUNE прервано. {connectionError}</div>}
     <div className="app-workspace">
     <main className={'main-layout' + (reviewVisible ? ' has-review' : '') + (page === 'queue' ? ' queue-workspace' : '')}>
       <div className="main-column">
-        {page === 'queue' && <Queue {...shared} upload={upload} busy={uploading}
+        {page === 'queue' && <Queue {...shared} upload={upload} busy={uploading} viewer={viewer} setViewer={setViewer}
           canReview={!!reviewRow} showReview={reviewVisible}
           toggleReview={() => (compact ? setCompactReview : setShowReview)(true)} />}
         {page === 'history' && <HistoryPage {...shared} />}

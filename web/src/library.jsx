@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowLeft, ArrowUp, AudioLines, ChevronRight, CircleAlert, Crown, Disc3,
+import { ArrowLeft, AudioLines, ChevronDown, ChevronUp, ChevronRight, CircleAlert, Crown, Disc3, GripVertical,
   ExternalLink, FileAudio, FolderOpen, History, Link, ListMusic, Play, Plus, Radio, RotateCcw, Search, Settings2, SlidersHorizontal, Trash2, Users } from 'lucide-react';
 import { Artwork, Button, Controls, Empty, IconButton, Modal } from './ui';
 import { backgrounds, pixelScenes, themes } from './themes';
@@ -12,12 +12,106 @@ function statusClass(row) {
   return '';
 }
 
+const queueType = 'application/x-brediktune-track';
+
+function insertionPoint(list, y) {
+  const items = list.querySelectorAll('[data-queue-id]');
+  for (const item of items) {
+    const rect = item.getBoundingClientRect();
+    if (y <= rect.bottom) {
+      return { anchor: item.dataset.queueId, after: y >= rect.top + rect.height / 2 };
+    }
+  }
+  return { anchor: items[items.length - 1].dataset.queueId, after: true };
+}
+
+function useQueueDrag(rows, action, enabled) {
+  const [dragged, setDragged] = useState(null);
+  const [marker, setMarker] = useState(null);
+  const pointer = useRef(null);
+
+  function leave() {
+    pointer.current = null;
+    setMarker(null);
+  }
+  function reset() {
+    leave();
+    setDragged(null);
+  }
+  useEffect(() => {
+    if (dragged && (!enabled || !rows.some(row => row.id === dragged))) reset();
+  }, [dragged, rows, enabled]);
+
+  function highlight(list, y) {
+    const point = insertionPoint(list, y);
+    setMarker(prev => point.anchor === dragged ? null :
+      prev?.anchor === point.anchor && prev.after === point.after ? prev : point);
+  }
+  useEffect(() => {
+    if (!dragged) return;
+    // Keep scrolling even when the pointer is stationary at the edge.
+    const timer = setInterval(() => {
+      if (!pointer.current) return;
+      const { list, y } = pointer.current;
+      const viewport = list.closest('.queue-scroll');
+      if (!viewport) return;
+      const rect = viewport.getBoundingClientRect();
+      const top = rect.top + list.querySelector('.track-labels').offsetHeight;
+      const speed = y < top + 22 ? -1 : y > rect.bottom - 22 ? 1 : 0;
+      if (speed) {
+        viewport.scrollTop += speed * 12;
+        highlight(list, y);
+      }
+    }, 30);
+    return () => clearInterval(timer);
+  }, [dragged]);
+
+  function over(event) {
+    if (!event.dataTransfer.types.includes(queueType)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    pointer.current = { list: event.currentTarget, y: event.clientY };
+    highlight(event.currentTarget, event.clientY);
+  }
+  const listProps = !dragged ? {} : {
+    onDragEnter: over,
+    onDragOver: over,
+    onDragLeave(event) {
+      if (!event.currentTarget.contains(event.relatedTarget)) leave();
+    },
+    onDrop(event) {
+      if (event.dataTransfer.getData(queueType) !== dragged) return;
+      event.preventDefault();
+      const point = insertionPoint(event.currentTarget, event.clientY);
+      if (dragged !== point.anchor) action('move', { id: dragged, ...point });
+      reset();
+    },
+    onDragEnd: reset,
+  };
+  function rowProps(id) {
+    if (!enabled) return {};
+    return {
+      draggable: true,
+      'data-queue-id': id,
+      'data-dragging': dragged === id || undefined,
+      'data-insert': marker?.anchor === id ? (marker.after ? 'after' : 'before') : undefined,
+      onDragStart(event) {
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData(queueType, id);
+        setDragged(id);
+      },
+    };
+  }
+  return { listProps, rowProps };
+}
+
 export function TrackList({ rows, state, action, onSelect, history = false, empty, compact = false }) {
+  const { listProps, rowProps } = useQueueDrag(rows, action, !history && rows.length > 1);
   if (!rows.length) return empty || <Empty title="Записей нет" icon={ListMusic} />;
-  return <div className={'track-list ' + (compact ? 'compact' : '')}>
+  return <div {...listProps} className={'track-list ' + (compact ? 'compact' : '')}>
     <div className="track-columns track-labels" aria-hidden="true"><span>Запись</span><span>{history ? 'Оценка' : 'Статус'}</span><span>Время</span><span /></div>
     <ul>
-      {rows.map((row) => {
+      {rows.map((row, index) => {
         const playing = state.now?.id === row.id || state.currentId === row.id;
         const paused = playing && row.status === 'Играет' && !state.player.playing;
         const selected = state.selected?.id === row.id;
@@ -26,8 +120,18 @@ export function TrackList({ rows, state, action, onSelect, history = false, empt
           row.donation_amount, row.donation_currency,
         ].filter(Boolean).join(' ') : '';
         const metadata = [row.artist, row.viewer, donation, row.source].filter(Boolean).join(' · ');
-        return <li key={row.id} className={'track-columns track-row ' + (selected ? 'selected ' : '') + (playing ? 'current' : '')}>
+        return <li key={row.id} {...rowProps(row.id)}
+          className={'track-columns track-row ' + (selected ? 'selected ' : '') + (playing ? 'current' : '')}>
           <div className="track-entry">
+            {!history && rows.length > 1 && <div className="track-order">
+              <span className="track-grip" title="Перетащи трек на новое место"><GripVertical size={18} /></span>
+              <div>
+                <IconButton icon={ChevronUp} label={'Поднять ' + trackName(row)} disabled={index === 0}
+                  onClick={() => action('move', { id: row.id, delta: -1 })} />
+                <IconButton icon={ChevronDown} label={'Опустить ' + trackName(row)} disabled={index === rows.length - 1}
+                  onClick={() => action('move', { id: row.id, delta: 1 })} />
+              </div>
+            </div>}
             <Artwork row={row} />
             <button type="button" className="track-select" aria-pressed={selected} onClick={() => onSelect(row)}
               onDoubleClick={() => row.playable && action('play', { id: row.id })}>
@@ -88,13 +192,9 @@ export function RowActions({ row, state, action, history = false, goSettings, go
   if (!row) return null;
   const invoke = (name, data) => action(name, { id: row.id, ...data });
   return <div className="row-actions">
-    <div className="row-action-top">
+    {history && <div className="row-action-top">
       <div><strong>{trackName(row)}</strong><span>{row.reward_title || (row.donation_priority ? [row.donation_amount, row.donation_currency].join(' ') : row.viewer)}</span></div>
-      {!history && <div className="order-actions">
-        <IconButton icon={ArrowUp} label="Поднять заявку" onClick={() => invoke('move', { delta: -1 })} />
-        <IconButton icon={ArrowDown} label="Опустить заявку" onClick={() => invoke('move', { delta: 1 })} />
-      </div>}
-    </div>
+    </div>}
     {row.error && <div className="source-error" role="status"><CircleAlert size={17} /><div>{row.error}
       {row.source === 'VK' && <Button className="link-button" onClick={goSettings}>Настроить VK Музыку</Button>}
     </div></div>}
@@ -114,10 +214,9 @@ export function RowActions({ row, state, action, history = false, goSettings, go
   </div>;
 }
 
-export function Queue({ state, action, onSelect, goSettings, goAlbums, upload, busy, canReview, showReview,
+export function Queue({ state, action, onSelect, goSettings, goAlbums, upload, busy, viewer, setViewer, canReview, showReview,
   toggleReview }) {
   const [url, setUrl] = useState('');
-  const [viewer, setViewer] = useState('');
   const [requestFormOpen, setRequestFormOpen] = useState(false);
   const [openRewards, setOpenRewards] = useState(false);
   const [openActions, setOpenActions] = useState(null);
@@ -161,7 +260,7 @@ export function Queue({ state, action, onSelect, goSettings, goAlbums, upload, b
       <Button type="submit" kind="primary" icon={Plus} disabled={!url.trim()}>Добавить</Button>
       <IconButton icon={FileAudio} label="Импорт MP3" disabled={busy} onClick={() => fileInput.current?.click()} />
       <input hidden ref={fileInput} type="file" accept=".mp3,audio/mpeg" multiple aria-label="Файлы MP3"
-        onChange={(event) => { upload([...event.target.files], viewer); event.target.value = ''; }} />
+        onChange={(event) => { upload([...event.target.files]); event.target.value = ''; }} />
     </form>
     {openRewards && <div className="reward-tools">
       <select value={twitch.rewardIndex} aria-label="Активная награда Twitch" disabled={!twitch.hasRewards}
@@ -178,7 +277,7 @@ export function Queue({ state, action, onSelect, goSettings, goAlbums, upload, b
       <TrackList rows={queue} state={state} action={action} onSelect={onSelect}
         empty={<div className="queue-empty"><div className="queue-prompt">
           <h2>Очередь пока пуста</h2>
-          <p>Вставь ссылку выше или подключи заказы зрителей через награды Twitch и донаты.</p>
+          <p>Перетащи сюда файлы MP3, вставь ссылку выше или подключи заказы зрителей.</p>
           <div className="control-row">
             <Button icon={FileAudio} disabled={busy} onClick={() => fileInput.current?.click()}>Загрузить MP3</Button>
             <Button icon={Crown} onClick={() => goSettings('donations')}>Настроить донаты</Button>

@@ -221,8 +221,6 @@ textarea { width: 100%; resize: vertical; }
 .queue-selected { padding: 5px 12px; }
 .queue-selected > strong { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: .85rem; }
 .queue-footer .row-actions { margin: 0 9px 8px; max-height: min(190px, 31dvh); overflow: auto; }
-.queue-footer .row-action-top > div:first-child { display: none; }
-.queue-footer .order-actions { margin-left: auto; }
 .signal { width: 6px; height: 6px; border-radius: 50%; background: var(--good); box-shadow: 0 0 5px var(--good); }
 .reward-tools { display: flex; gap: 7px; flex-wrap: wrap; padding: 9px 0 13px; }
 .reward-tools select { flex: 1 1 180px; }
@@ -273,7 +271,6 @@ button.artwork:is(:hover, :focus-visible) .artwork-zoom { opacity: 1; }
 .chip.danger { color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); }
 .row-actions { display: grid; gap: 12px; margin-top: 15px; padding: 13px; border: 1px solid var(--edge); border-radius: 10px; background: var(--surface); }
 .row-action-top { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
-.order-actions { display: flex; gap: 6px; }
 .source-error { display: flex; align-items: flex-start; gap: 8px; color: var(--warn); font-size: .875rem; white-space: pre-line; overflow-wrap: anywhere; }
 .source-error .link-button { margin-top: 7px; display: flex; }
 .empty { min-height: 168px; display: grid; justify-items: center; align-content: center; gap: 8px; padding: 25px 16px; text-align: center; }
@@ -551,7 +548,7 @@ button.artwork:is(:hover, :focus-visible) .artwork-zoom { opacity: 1; }
 }
 .review-form, .review-inputs { min-width: 0; }
 .review-target > div, .row-action-top > div:first-child { flex: 1 1 0; overflow: hidden; }
-.review-target > .button, .order-actions { flex-shrink: 0; }
+.review-target > .button { flex-shrink: 0; }
 .source-error > div { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
 .track-state { display: grid; gap: 3px; justify-items: start; min-width: 0; }
 .track-status { overflow-wrap: anywhere; }
@@ -737,4 +734,44 @@ button.artwork:is(:hover, :focus-visible) .artwork-zoom { opacity: 1; }
   .queue-scroll .track-row { min-height: 46px; padding-block: 3px; }
   .player-dock .player-record .record-name > span:not(.dock-state) { display: none; }
   .player-dock .player-extra .button { min-height: 28px; }
+}
+
+/* Queue ordering and file drops */
+.mp3-drop {
+  position: fixed; inset: 12px; z-index: 1000; pointer-events: none;
+  display: grid; justify-items: center; align-content: center; gap: 8px; padding: 18px;
+  background: color-mix(in srgb, var(--base) 91%, transparent);
+  border: 2px dashed var(--accent); border-radius: 12px; text-align: center; color: var(--accent);
+}
+.mp3-drop strong { font-size: 1.2rem; color: var(--text); }
+.mp3-drop span { color: var(--muted); }
+.queue-scroll .track-row[draggable] { position: relative; user-select: none; cursor: grab; }
+.queue-scroll .track-row[draggable] img { -webkit-user-drag: none; }
+.app:has(.track-row[data-dragging]) .toast { visibility: hidden; }
+.queue-scroll .track-row[data-dragging] { opacity: .46; }
+.queue-scroll .track-row[data-insert]::after {
+  content: ''; pointer-events: none; position: absolute; inset-inline: 5px;
+  height: 3px; border-radius: 2px; background: var(--accent);
+}
+.queue-scroll .track-row[data-insert="before"]::after { top: 0; }
+.queue-scroll .track-row[data-insert="after"]::after { bottom: 0; }
+.track-order { display: flex; flex: none; align-items: center; color: var(--muted); }
+.track-grip { display: grid; place-items: center; min-height: 40px; padding-right: 3px; }
+.track-grip:hover { color: var(--accent); }
+.track-order .button.icon-button {
+  display: grid; place-items: center; padding: 0; min-width: 24px; width: 24px;
+  min-height: 21px; height: 21px; background: transparent; color: inherit;
+  border: 0; border-radius: 4px; box-shadow: none;
+}
+.track-order .button.icon-button:enabled:hover { background: var(--soft); color: var(--accent); }
+.track-order .button.icon-button:disabled { opacity: .23; }
+.queue-scroll { container-type: inline-size; }
+.queue-scroll .track-list { min-height: 100%; }
+@container (max-width: 490px) {
+  .queue-scroll .track-columns { grid-template-columns: minmax(0, 1fr) 70px 68px; gap: 4px; }
+  .queue-scroll .track-entry { gap: 4px; }
+  .queue-scroll .track-labels > :nth-child(3), .queue-scroll .track-time { display: none; }
+}
+@container (max-width: 339px) {
+  .queue-scroll .track-row[draggable] .artwork { display: none; }
 }

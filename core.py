@@ -416,18 +416,30 @@ class QueueStore:
             self.db.execute('UPDATE queue SET '+', '.join(k+'=?' for k in values)+' WHERE id=?', [*values.values(), ident])
             self.db.commit()
 
-    def move(self, ident, delta):
-        with self.lock:
+    def move(self, ident, delta=None, *, anchor=None, after=False):
+        """Move within the active queue, reusing its slots and leaving history alone."""
+        with self.lock, self.db:
             rows = self.rows('active')
-            index = next((i for i, r in enumerate(rows) if r['id'] == ident), None)
-            if index is None:
+            ids = [row['id'] for row in rows]
+            if ident not in ids:
+                raise ValueError('Заявки уже нет в очереди.')
+            index = ids.index(ident)
+            ids.pop(index)
+            if anchor is not None:
+                if anchor == ident:
+                    return
+                if anchor not in ids or not isinstance(after, bool):
+                    raise ValueError('Очередь изменилась. Перетащи трек ещё раз.')
+                target = ids.index(anchor) + int(after)
+            elif type(delta) is int and delta in (-1, 1):
+                target = index + delta
+            else:
+                raise ValueError('Укажи направление перемещения.')
+            if not 0 <= target <= len(ids) or target == index:
                 return
-            target = index + delta
-            if 0 <= target < len(rows):
-                a, b = rows[index], rows[target]
-                self.db.execute('UPDATE queue SET position=? WHERE id=?', (b['position'], a['id']))
-                self.db.execute('UPDATE queue SET position=? WHERE id=?', (a['position'], b['id']))
-                self.db.commit()
+            ids.insert(target, ident)
+            self.db.executemany('UPDATE queue SET position=? WHERE id=?',
+                                [(row['position'], key) for row, key in zip(rows, ids) if row['id'] != key])
 
     def requeue(self, ident):
         with self.lock:
