@@ -1,6 +1,7 @@
 // Components consume CSS variables from this registry. New themes and backgrounds stay here.
-export const defaultTheme = 'green';
+export const defaultTheme = 'eclipse';
 export const themes = {
+  eclipse: { label: 'Затмение', accent: '#e5a0ff', background: '#09070c', surface: '#110d16', elevated: '#271c30', ink: '#1b0724' },
   violet: { label: 'Фиолетовый', accent: '#bc9bff', background: '#111018', surface: '#181722', elevated: '#231f30', ink: '#1b112d' },
   green: { label: 'Зелёный', accent: '#ccf047', background: '#0d100a', surface: '#171b10', elevated: '#252b18', ink: '#161d08' },
   red: { label: 'Бордовый', accent: '#f69ea9', background: '#191013', surface: '#22171a', elevated: '#302024', ink: '#2a1117' },

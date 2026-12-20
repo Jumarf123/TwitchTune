@@ -1,5 +1,6 @@
 """User-facing binary update controls; all network work stays off the Qt thread."""
 import json
+import os
 import shutil
 import sys
 import uuid
@@ -7,7 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt,QTimer
 from PySide6.QtWidgets import QGroupBox,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QLineEdit,QMessageBox,QProgressBar
 from core import save_config
-from release_version import VERSION,UPDATE_URL
+from release_version import VERSION,UPDATE_URL,DESKTOP_UPDATE_URL
 from binary_updates import UpdateError,https_url,version_tuple,read_manifest,download_package,stage_package,launch_installer
 
 
@@ -15,8 +16,15 @@ class BinaryUpdateSettings(QGroupBox):
     def __init__(self,owner,data):
         super().__init__('ОБНОВЛЕНИЯ ПРИЛОЖЕНИЯ')
         self.owner,self.data=owner,Path(data);self.manifest=None;self.busy=False;self.generation=0
-        self.url=UPDATE_URL or str(owner.cfg.get('update_manifest_url') or '')
-        self.frozen=bool(getattr(sys,'frozen',False) and sys.platform=='win32' and not getattr(owner,'web_runtime',False))
+        engine = Path(sys.executable).resolve()
+        self.desktop = bool(getattr(owner, 'web_runtime', False) and
+                            engine.name.lower() == 'twitchtune_eu.exe' and
+                            os.environ.get('TWITCHTUNE_DESKTOP_EXECUTABLE') and
+                            Path(os.environ['TWITCHTUNE_DESKTOP_EXECUTABLE']).resolve() == engine.parents[2]/'TwitchTune.exe')
+        self.frozen=bool(getattr(sys,'frozen',False) and sys.platform=='win32' and
+                         (self.desktop or not getattr(owner,'web_runtime',False)))
+        self.target = engine.parents[2] if self.desktop else engine.parent
+        self.url=(DESKTOP_UPDATE_URL if self.desktop else UPDATE_URL) or str(owner.cfg.get('update_manifest_url') or '')
         layout=QVBoxLayout(self);layout.addWidget(QLabel('Установленная версия: '+VERSION))
         self.status=QLabel('');self.status.setWordWrap(True);self.status.setTextFormat(Qt.PlainText);layout.addWidget(self.status)
         self.channel=QLineEdit(self.url);self.channel.setPlaceholderText('HTTPS-адрес latest.json · задаёт автор программы')
@@ -24,7 +32,7 @@ class BinaryUpdateSettings(QGroupBox):
         buttons=QHBoxLayout();self.check_button=QPushButton('Проверить обновления');self.check_button.clicked.connect(lambda:self.check(False));buttons.addWidget(self.check_button)
         self.install_button=QPushButton('Скачать и обновить');self.install_button.setEnabled(False);self.install_button.clicked.connect(self.install);buttons.addWidget(self.install_button);layout.addLayout(buttons)
         self.progress_bar=QProgressBar();self.progress_bar.setRange(0,100);self.progress_bar.hide();layout.addWidget(self.progress_bar)
-        if getattr(owner, 'web_runtime', False):
+        if getattr(owner, 'web_runtime', False) and not self.desktop:
             self.status.setText('Обновления веб-версии устанавливаются новой сборкой TwitchTune Web.')
             self.channel.hide()
             self.check_button.hide()
@@ -63,29 +71,33 @@ class BinaryUpdateSettings(QGroupBox):
             self.set_busy(False)
             if not self.manifest:self.status.setText('Установлена актуальная версия.');return
             self.status.setText('Доступна версия '+manifest['version']+'. '+manifest.get('notes',''))
-            if background and self.frozen and not self.owner.current:
+            if background and self.frozen and not self.desktop and not self.owner.current:
                 answer=QMessageBox.question(self,'Обновление TwitchTune','Доступна версия '+manifest['version']+'. Скачать, установить и перезапустить приложение?',QMessageBox.Yes|QMessageBox.No,QMessageBox.No)
                 if answer==QMessageBox.Yes:self.install()
         def failed(error):
             if self.owner.closing:return
             self.set_busy(False);self.status.setText(str(error) or 'Не удалось проверить обновления.')
-        self.owner.run_async(lambda:read_manifest(self.url,cancelled=lambda:self.owner.closing),done,failed)
+        self.owner.run_async(lambda:read_manifest(self.url,cancelled=lambda:self.owner.closing,desktop=self.desktop),done,failed)
 
     def progress(self,generation,downloaded,total):
         if generation==self.generation and not self.owner.closing:self.progress_bar.setValue(min(100,int(downloaded*100/max(1,total))))
 
     def install(self):
         if self.owner.closing or self.busy or not self.manifest or not self.frozen:return
+        if self.desktop and QMessageBox.question(self, 'Обновление TwitchTune',
+                'После загрузки TwitchTune закроется и запустится заново. Текущий трек остановится. Продолжить?',
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
         self.set_busy(True);self.generation+=1;generation=self.generation;manifest=dict(self.manifest)
         self.progress_bar.setValue(0);self.progress_bar.show();self.status.setText('Скачиваем и проверяем обновление…')
-        job=self.data/'updates'/uuid.uuid4().hex;target=Path(sys.executable).resolve().parent
+        job=self.data/'updates'/uuid.uuid4().hex;target=self.target
         def work():
             archive=download_package(manifest,job,cancelled=lambda:self.owner.closing,
                                      progress=lambda n,total:self.owner.incoming.emit('binary_update_progress',(generation,n,total)))
-            stage=stage_package(archive,target,manifest['version'],cancelled=lambda:self.owner.closing)
+            stage=stage_package(archive,target,manifest['version'],cancelled=lambda:self.owner.closing,desktop=self.desktop)
             try:
                 if self.owner.closing:raise UpdateError('Обновление отменено.')
-                launch_installer(stage,target,self.data,manifest['version'],job)
+                launch_installer(stage,target,self.data,manifest['version'],job,desktop=self.desktop)
                 return stage
             except Exception:shutil.rmtree(stage,ignore_errors=True);raise
         def done(stage):

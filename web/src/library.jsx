@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowLeft, ArrowUp, AudioLines, ChevronRight, CircleAlert, Crown, Disc3,
   ExternalLink, FileAudio, FolderOpen, History, Link, ListMusic, Play, Plus, RotateCcw, Search, Settings2, SlidersHorizontal, Trash2, Users } from 'lucide-react';
 import { Artwork, Button, Controls, Empty, IconButton } from './ui';
@@ -21,7 +21,11 @@ export function TrackList({ rows, state, action, onSelect, history = false, empt
         const playing = state.now?.id === row.id || state.currentId === row.id;
         const paused = playing && row.status === 'Играет' && !state.player.playing;
         const selected = state.selected?.id === row.id;
-        const metadata = [row.artist, row.viewer, row.source].filter(Boolean).join(' · ');
+        const donation = row.donation_priority ? [
+          { donationalerts: 'DonationAlerts', donatex: 'DonateX' }[row.donation_provider],
+          row.donation_amount, row.donation_currency,
+        ].filter(Boolean).join(' ') : '';
+        const metadata = [row.artist, row.viewer, donation, row.source].filter(Boolean).join(' · ');
         return <li key={row.id} className={'track-columns track-row ' + (selected ? 'selected ' : '') + (playing ? 'current' : '')}>
           <div className="track-entry">
             <Artwork row={row} />
@@ -114,6 +118,7 @@ export function Queue({ state, action, onSelect, goSettings, goAlbums, upload, b
   toggleReview }) {
   const [url, setUrl] = useState('');
   const [viewer, setViewer] = useState('');
+  const [requestFormOpen, setRequestFormOpen] = useState(false);
   const [openRewards, setOpenRewards] = useState(false);
   const [openActions, setOpenActions] = useState(null);
   const fileInput = useRef(null);
@@ -135,13 +140,19 @@ export function Queue({ state, action, onSelect, goSettings, goAlbums, upload, b
           {canReview && !showReview && <Button icon={SlidersHorizontal} kind="subtle" onClick={toggleReview}>
             Оценка
           </Button>}
-          <IconButton icon={Settings2} label="Награды Twitch" aria-expanded={openRewards}
-            onClick={() => setOpenRewards(!openRewards)} />
+          <IconButton icon={Plus} className="compact-request-toggle" label="Добавить заявку"
+            aria-expanded={requestFormOpen} aria-controls="queue-request-form"
+            onClick={() => setRequestFormOpen((value) => !value)} />
+          <Button icon={Settings2} className="reward-toggle" aria-label="Награды Twitch" title="Награды Twitch"
+            aria-expanded={openRewards} onClick={() => setOpenRewards(!openRewards)}><span>Награды Twitch</span></Button>
         </div>
       </div>
-    <form className="request-form" onSubmit={async (event) => {
+    <form id="queue-request-form" className={'request-form' + (requestFormOpen ? ' request-form-open' : '')} onSubmit={async (event) => {
       event.preventDefault();
-      if (url.trim() && await action('add', { url: url.trim(), viewer })) setUrl('');
+      if (url.trim() && await action('add', { url: url.trim(), viewer })) {
+        setUrl('');
+        setRequestFormOpen(false);
+      }
     }}>
       <label className="with-icon"><Link size={17} /><input aria-label="Ссылка на трек" placeholder="Ссылка на трек или альбом"
         value={url} onChange={(event) => setUrl(event.target.value)} required maxLength={4096} /></label>
@@ -165,8 +176,14 @@ export function Queue({ state, action, onSelect, goSettings, goAlbums, upload, b
     </div>
     <div className="queue-scroll" tabIndex={0} aria-label="Список заявок">
       <TrackList rows={queue} state={state} action={action} onSelect={onSelect}
-        empty={<Empty title="Очередь пока пуста" body="Добавь ссылку, загрузи MP3 или подключи награду Twitch."
-          icon={ListMusic} />} />
+        empty={<div className="queue-empty"><div className="queue-prompt">
+          <h2>Очередь пока пуста</h2>
+          <p>Вставь ссылку выше или подключи заказы зрителей через награды Twitch и донаты.</p>
+          <div className="control-row">
+            <Button icon={FileAudio} disabled={busy} onClick={() => fileInput.current?.click()}>Загрузить MP3</Button>
+            <Button icon={Crown} onClick={() => goSettings('donations')}>Настроить донаты</Button>
+          </div>
+        </div></div>} />
     </div>
     {selectedRequest && <div className="queue-footer">
       <div className="queue-selected">
@@ -313,11 +330,20 @@ function LyricsKey({ name, configured, save }) {
   </form>;
 }
 
-export function Settings({ state, action, control, musicService, setMusicService }) {
+export function Settings({ state, action, control, musicService, setMusicService, section, setSection }) {
   const { preferences } = state;
+  useEffect(() => {
+    if (!section) return;
+    const heading = [...document.querySelectorAll('.integration-settings .setting-group h3')]
+      .find((item) => item.textContent.toLowerCase().includes(section === 'donations' ? 'донат' : 'обновлен'));
+    heading?.closest('.setting-group')?.scrollIntoView({ block: 'start' });
+  }, [section]);
   const change = (patch) => action('prefs', patch);
   return <section className="panel library-page settings-page">
-    <div className="section-heading"><div><h1>Настройки</h1><p>Плеер, оформление и подключения</p></div></div>
+    <div className="section-heading"><h1>Настройки</h1><div className="control-row">
+      <Button icon={Crown} onClick={() => setSection?.('donations')}>Донаты</Button>
+      <Button icon={RotateCcw} onClick={() => setSection?.('updates')}>Обновления</Button>
+    </div></div>
     <section className="setting-group"><h3>Плеер и результаты</h3>
       <label className="check-row">
         <input type="checkbox" checked={preferences.normalization}

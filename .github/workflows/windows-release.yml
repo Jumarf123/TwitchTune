@@ -26,6 +26,13 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            desktop/package-lock.json
       - name: Install dependencies
         run: python -m pip install -r requirements.txt "pyinstaller>=6,<7"
       - name: Choose and validate release
@@ -69,11 +76,33 @@ jobs:
           $health=Join-Path $testProfileDir 'updates/startup.ready'
           $process=Start-Process -FilePath './dist/TwitchTune/TwitchTune.exe' -ArgumentList '--smoke-test','--update-health-file',"`"$health`"" -Wait -PassThru
           if ($process.ExitCode -ne 0 -or -not (Test-Path $health)) { throw 'Compiled application failed to start.' }
+      - name: Build desktop application
+        shell: pwsh
+        run: |
+          npm --prefix web ci
+          if ($LASTEXITCODE -ne 0) { throw 'Web dependency installation failed.' }
+          npm --prefix web run build
+          if ($LASTEXITCODE -ne 0) { throw 'Web build failed.' }
+          ./build_web_exe.ps1 -Python python -EngineOnly -Clean
+          npm --prefix desktop ci
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop dependency installation failed.' }
+          node desktop/package-win.cjs
+      - name: Start desktop application
+        shell: pwsh
+        run: |
+          $profile = Join-Path $env:RUNNER_TEMP 'TwitchTune-desktop-smoke'
+          New-Item -ItemType Directory -Force -Path $profile | Out-Null
+          $env:TWITCHTUNE_PROFILE_DIR = $profile
+          $env:TWITCHTUNE_DESKTOP_SMOKE = '1'
+          $process = Start-Process -FilePath './dist/TwitchTune-win32-x64/TwitchTune.exe' -ArgumentList '--smoke-test' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw 'Desktop application failed to start.' }
       - name: Package and verify release
         shell: pwsh
         run: |
           python tools/prepare_binary_release.py package --version "$env:TT_RELEASE_VERSION" --repository "$env:GITHUB_REPOSITORY"
           if ($LASTEXITCODE -ne 0) { throw 'Packaging failed.' }
+          python tools/prepare_binary_release.py package --version "$env:TT_RELEASE_VERSION" --repository "$env:GITHUB_REPOSITORY" --folder dist/TwitchTune-win32-x64 --output release-desktop --asset-name TwitchTune-Windows-x64-desktop.zip --manifest-name latest-desktop.json
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop packaging failed.' }
       - name: Windows installation and rollback check
         shell: pwsh
         run: |
@@ -83,5 +112,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v$env:TT_RELEASE_VERSION" ./release/TwitchTune-Windows-x64.zip ./release/latest.json --repo "$env:GITHUB_REPOSITORY" --target "$env:GITHUB_SHA" --title "TwitchTune $env:TT_RELEASE_VERSION" --generate-notes
+          gh release create "v$env:TT_RELEASE_VERSION" ./release/TwitchTune-Windows-x64.zip ./release/latest.json ./release-desktop/TwitchTune-Windows-x64-desktop.zip ./release-desktop/latest-desktop.json --repo "$env:GITHUB_REPOSITORY" --target "$env:GITHUB_SHA" --title "TwitchTune $env:TT_RELEASE_VERSION" --generate-notes
           if ($LASTEXITCODE -ne 0) { throw 'Publishing failed.' }

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CircleAlert, CircleCheck, Disc3, History, ListMusic, Radio, Settings, Terminal, Trophy, Users, X } from 'lucide-react';
 import { Albums, HistoryPage, Profiles, Queue, Settings as SettingsPage } from './library';
@@ -10,6 +10,7 @@ import { PixelBackdrop } from './backdrop';
 import { useLiveSpectrum } from './spectrum';
 import { defaultTheme, themes, themeVariables } from './themes';
 import './styles.css';
+import './eclipse.css';
 
 const pages = [
   { id: 'queue', label: 'Очередь', icon: ListMusic },
@@ -19,6 +20,13 @@ const pages = [
   { id: 'albums', label: 'Альбомы', icon: Disc3 },
   { id: 'settings', label: 'Настройки', icon: Settings },
 ];
+
+const compactViewport = window.matchMedia('(max-width: 640px)');
+function subscribeToViewport(callback) {
+  compactViewport.addEventListener('change', callback);
+  return () => compactViewport.removeEventListener('change', callback);
+}
+const isCompactViewport = () => compactViewport.matches;
 
 async function request(path, options) {
   const response = await fetch(path, options);
@@ -38,7 +46,10 @@ function App() {
   const [dismissed, setDismissed] = useState(null);
   const [page, setPage] = useState('queue');
   const [settingsService, setSettingsService] = useState('vk');
+  const [settingsSection, setSettingsSection] = useState('');
   const [showReview, setShowReview] = useState(true);
+  const [compactReview, setCompactReview] = useState(false);
+  const compact = useSyncExternalStore(subscribeToViewport, isCompactViewport);
   const [lyricsRow, setLyricsRow] = useState(null);
   const [artwork, setArtwork] = useState(null);
   const [resultRow, setResultRow] = useState(null);
@@ -154,8 +165,10 @@ function App() {
     return () => clearTimeout(timeout);
   }, [notice?.id]);
 
-  function openPage(id) {
+  function openPage(id, section = '') {
+    setSettingsSection(section);
     setPage(id);
+    setCompactReview(false);
     action('page', { page: id });
   }
 
@@ -205,6 +218,12 @@ function App() {
   const twitchLabel = state?.twitch.connected ? 'Twitch подключён' : state?.twitch.connecting ? 'Вход…' : 'Подключить Twitch';
   const header = <header className="app-header"><div className="header-inner">
     <Logo />
+    {state && <nav className="workspace-nav" aria-label="Разделы TwitchTune">
+      {pages.map(({ id, label, icon: Icon }) =>
+        <button type="button" key={id} aria-label={label} title={label} aria-current={id === page ? 'page' : undefined}
+          onClick={() => openPage(id)}><Icon size={17} aria-hidden="true" /><span>{label}</span>
+          {id === 'settings' && state.desktop?.updateAvailable && <i className="signal" title="Доступно обновление" />}</button>)}
+    </nav>}
     {state && <div className="header-actions">
       <IconButton icon={Terminal} label="Журнал событий" onClick={() => setLogOpen(true)} />
       <Button kind={state.twitch.connected ? 'connected' : 'secondary'} icon={Radio}
@@ -222,6 +241,7 @@ function App() {
 
   function onSelect(row) {
     setShowReview(true);
+    if (page !== 'queue') setCompactReview(true);
     const intent = { id: row.id, until: Date.now() + 1800 };
     selectionIntent.current = intent;
     setState((previous) => ({ ...previous, selected: row }));
@@ -230,38 +250,35 @@ function App() {
     });
   }
   const goSettings = (service) => {
-    setSettingsService(typeof service === 'string' ? service : 'vk');
-    openPage('settings');
+    setSettingsService(service === 'yandex' ? service : 'vk');
+    openPage('settings', service === 'donations' ? service : '');
   };
   const shared = { state, action, onSelect, goSettings, goAlbums: openAlbum };
   const current = state.now?.album_position ? state.queue.find((row) => row.id === state.currentId) : state.now;
   const reviewRow = state.selected || current;
-  const reviewVisible = showReview && !!reviewRow && ['queue', 'history', 'ranking'].includes(page);
-  return <ArtworkPreviewContext.Provider value={setArtwork}><div className="app">
+  const reviewVisible = (compact ? compactReview : showReview) && !!reviewRow &&
+    ['queue', 'history', 'ranking'].includes(page);
+  return <ArtworkPreviewContext.Provider value={setArtwork}><div className="app" data-theme={theme}>
     <PixelBackdrop scene={state.preferences.scene} motion={state.preferences.motion} accent={accent}
       playing={state.player.playing} spectrum={spectrum} />
     {header}
     {connectionError && <div className="offline" role="status">Соединение с TwitchTune прервано. {connectionError}</div>}
     <div className="app-workspace">
-    <nav className="workspace-nav" aria-label="Разделы TwitchTune">
-      {pages.map(({ id, label, icon: Icon }) =>
-        <button type="button" key={id} aria-label={label} title={label} aria-current={id === page ? 'page' : undefined}
-          onClick={() => openPage(id)}><Icon size={18} aria-hidden="true" /></button>)}
-    </nav>
     <main className={'main-layout' + (reviewVisible ? ' has-review' : '') + (page === 'queue' ? ' queue-workspace' : '')}>
       <div className="main-column">
         {page === 'queue' && <Queue {...shared} upload={upload} busy={uploading}
-          canReview={!!reviewRow} showReview={reviewVisible} toggleReview={() => setShowReview((value) => !value)} />}
+          canReview={!!reviewRow} showReview={reviewVisible}
+          toggleReview={() => (compact ? setCompactReview : setShowReview)(true)} />}
         {page === 'history' && <HistoryPage {...shared} />}
         {page === 'ranking' && <Ranking {...shared} />}
         {page === 'profiles' && <Profiles {...shared} />}
         {page === 'albums' && <Albums {...shared} />}
-        {page === 'settings' && <SettingsPage {...shared} control={control}
+        {page === 'settings' && <SettingsPage {...shared} control={control} section={settingsSection} setSection={setSettingsSection}
           musicService={settingsService} setMusicService={setSettingsService} />}
       </div>
       {reviewVisible && <aside className="studio" aria-label="Оценка записи">
         <Review key={reviewRow.id} row={reviewRow} state={state} action={action} showLyrics={showLyrics}
-          onShare={setResultRow} onClose={() => setShowReview(false)} />
+          onShare={setResultRow} onClose={() => (compact ? setCompactReview : setShowReview)(false)} />
       </aside>}
     </main>
     </div>

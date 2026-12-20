@@ -1,13 +1,14 @@
 const { app, BrowserWindow, Menu, Tray, dialog, shell } = require('electron');
 const { spawn } = require('node:child_process');
-const { mkdtemp, readFile, unlink, rmdir } = require('node:fs/promises');
+const { mkdtemp, readFile, writeFile, unlink, rmdir } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
-const { join, resolve } = require('node:path');
+const { basename, dirname, join, resolve } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 
 const root = resolve(__dirname, '..');
 const icon = app.isPackaged ? join(process.resourcesPath, 'twitchtune.ico') : join(root, 'assets', 'twitchtune.ico');
-const startHidden = process.argv.includes('--start-in-tray');
+const smokeTest = process.argv.includes('--smoke-test');
+const startHidden = smokeTest || process.argv.includes('--start-in-tray');
 let mainWindow, tray, child, connection, closing = false, closePending = false;
 
 function launchAddress(raw) {
@@ -31,7 +32,7 @@ async function startEngine() {
     ...(app.isPackaged ? [] : [join(root, 'web_app.py')]),
     '--desktop', '--no-browser', '--url-file', ready, '--static-dir', join(resources, 'dist'),
   ];
-  if (process.env.TWITCHTUNE_DESKTOP_SMOKE === '1') args.push('--smoke-test');
+  if (smokeTest || process.env.TWITCHTUNE_DESKTOP_SMOKE === '1') args.push('--smoke-test');
   let failure;
   try {
     child = spawn(engine, args, {
@@ -100,12 +101,20 @@ function showWindow() {
 function connectWindow() {
   const origin = connection.url.origin;
   const win = new BrowserWindow({
-    title: 'TwitchTune', width: 1400, height: 900, minWidth: 650, minHeight: 495,
-    icon, show: false, backgroundColor: '#0e1613',
+    title: 'TwitchTune', width: 1400, height: 900, minWidth: 360, minHeight: 440,
+    icon, show: false, backgroundColor: '#09070c',
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   mainWindow = win;
   win.webContents.setZoomMode('isolated');
+  let preferredZoom = 100;
+  function fitZoom() {
+    const [width, height] = win.getContentSize();
+    const fit = Math.floor(Math.min(width / 320, height / 380) * 100);
+    const percent = Math.max(70, Math.min(preferredZoom, fit));
+    if (Math.round(win.webContents.getZoomFactor() * 100) !== percent) win.webContents.setZoomFactor(percent / 100);
+  }
+  win.on('resize', fitZoom);
   win.webContents.on('before-input-event', (event, input) => {
     if (!input.control || input.alt || input.meta || input.type !== 'keyDown') return;
     const code = input.code;
@@ -117,7 +126,8 @@ function connectWindow() {
     else if (code === 'Minus' || code === 'NumpadSubtract' || key === '-' || key === '_') percent = current - 10;
     else return;
     event.preventDefault();
-    win.webContents.setZoomFactor(Math.min(170, Math.max(70, percent)) / 100);
+    preferredZoom = Math.min(170, Math.max(70, percent));
+    fitZoom();
   });
   const canWriteClipboard = (contents, permission, url, details) => {
     return contents === win.webContents && permission === 'clipboard-sanitized-write' &&
@@ -194,9 +204,27 @@ if (!app.requestSingleInstanceLock()) {
     ]));
     tray.on('double-click', showWindow);
     await connectWindow();
+    const markerIndex = process.argv.indexOf('--update-health-file');
+    if (markerIndex !== -1 && process.env.TWITCHTUNE_PROFILE_DIR) {
+      const marker = resolve(process.argv[markerIndex + 1] || '');
+      const updates = resolve(process.env.TWITCHTUNE_PROFILE_DIR, 'updates');
+      if (dirname(marker) !== updates || !/^[a-f0-9]{32}\.ready$/i.test(basename(marker))) {
+        throw new Error('Неверный путь проверки обновления.');
+      }
+      // Confirm the renderer and engine have both started before committing the swap.
+      for (let attempt = 0; attempt < 100; attempt++) {
+        if (await mainWindow.webContents.executeJavaScript("!!document.querySelector('.app-workspace')")) break;
+        if (attempt === 99) throw new Error('Интерфейс TwitchTune не запустился.');
+        await delay(120);
+      }
+      const state = await (await api('/api/state')).json();
+      if (state.desktop.version !== app.getVersion()) throw new Error('Версии движка и окна не совпали.');
+      await writeFile(marker, state.desktop.version, { flag: 'wx' });
+    }
+    if (smokeTest) app.quit();
   }).catch((error) => {
     if (closing) return;
-    dialog.showErrorBox('TwitchTune', error.message);
+    if (!smokeTest) dialog.showErrorBox('TwitchTune', error.message);
     app.quit();
   });
 }

@@ -1,7 +1,7 @@
 {
   "name": "twitchtune-desktop",
   "productName": "TwitchTune",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "TwitchTune desktop application",
   "private": true,
   "main": "main.cjs",

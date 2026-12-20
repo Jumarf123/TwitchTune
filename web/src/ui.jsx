@@ -229,6 +229,12 @@ export function Controls({ node, control }) {
 export function Logo() {
   return <div className="brand">
     <span className="brand-mark"><AudioLines size={20} strokeWidth={2.2} aria-hidden="true" /></span>
+    <svg className="eclipse-mark" aria-hidden="true" width="46" height="44" viewBox="0 0 52 48" fill="none" stroke="currentColor">
+      <path d="M26 2 47 37 5 37Z M26 46 7 19 45 19Z" strokeWidth="1.25" />
+      <path d="M4 26Q25 6 48 26Q26 43 4 26Z" fill="var(--base)" strokeWidth="1.6" />
+      <circle cx="26" cy="25" r="7" strokeWidth="2" /><circle cx="26" cy="25" r="3" fill="currentColor" />
+      <path d="M26 12V0M14 15 8 8m30 7 6-7M1 26h6m38 0h6" />
+    </svg>
     <span>Twitch<span className="brand-accent">Tune</span></span>
   </div>;
 }

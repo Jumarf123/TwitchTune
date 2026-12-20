@@ -18,6 +18,17 @@ import requests
 MAX_ARCHIVE=1024*1024*1024
 MAX_EXTRACT=2*1024*1024*1024
 UNITS={'TwitchTune.exe','_internal','release-info.json','run_debug.bat'}
+DESKTOP_UNITS = {
+    'TwitchTune.exe', 'release-info.json', 'resources', 'locales', 'chrome_100_percent.pak',
+    'chrome_200_percent.pak', 'd3dcompiler_47.dll', 'dxcompiler.dll', 'dxil.dll', 'electron_wer.dll',
+    'ffmpeg.dll', 'icudtl.dat', 'LICENSE', 'LICENSE.electron.txt', 'LICENSES.chromium.html',
+    'resources.pak', 'snapshot_blob.bin', 'v8_context_snapshot.bin', 'version',
+    'vk_swiftshader_icd.json', 'vk_swiftshader.dll', 'vulkan-1.dll',
+}
+DESKTOP_REQUIRED = ('resources/app.asar', 'resources/dist/index.html',
+                    'resources/TwitchTuneWeb/twitchtune_EU.exe', 'resources/TwitchTuneWeb/twitchtune_RU.exe',
+                    'resources/TwitchTuneWeb/_internal/apply_binary_update.ps1',
+                    'locales/en-US.pak', 'resources.pak', 'icudtl.dat', 'ffmpeg.dll')
 
 
 class UpdateError(RuntimeError):pass
@@ -50,7 +61,7 @@ def open_https(url):
     raise UpdateError('Слишком много перенаправлений сервера обновлений.')
 
 
-def read_manifest(url,cancelled=lambda:False):
+def read_manifest(url,cancelled=lambda:False, *, desktop=False):
     try:
         with open_https(url) as response:
             body=bytearray()
@@ -64,7 +75,7 @@ def read_manifest(url,cancelled=lambda:False):
         version_tuple(data.get('version'));https_url(data.get('url'))
         if not re.fullmatch(r'[a-fA-F0-9]{64}',str(data.get('sha256',''))):raise UpdateError('Нет контрольной суммы обновления.')
         if type(data.get('size')) is not int or not 0<data['size']<=MAX_ARCHIVE:raise UpdateError('Неподдерживаемый размер обновления.')
-        if data.get('updater',1)!=1:raise UpdateError('Нужна новая версия установщика. Обратись к автору программы.')
+        if data.get('updater',1)!=(2 if desktop else 1):raise UpdateError('Этот выпуск предназначен для другой сборки TwitchTune.')
         # A GitHub release must stay within the configured repository.
         channel=urlparse(url);asset=urlparse(data['url'])
         if channel.hostname=='github.com':
@@ -95,10 +106,11 @@ def download_package(manifest,folder,cancelled=lambda:False,progress=lambda *_:N
     finally:partial.unlink(missing_ok=True)
 
 
-def stage_package(archive,target,version,cancelled=lambda:False):
+def stage_package(archive,target,version,cancelled=lambda:False, *, desktop=False):
     target=Path(target).resolve();version_tuple(version)
     if target==target.parent:raise UpdateError('Помести TwitchTune в отдельную папку перед обновлением.')
-    for name in UNITS:
+    units = DESKTOP_UNITS if desktop else UNITS
+    for name in units:
         existing=target/name
         if existing.is_symlink() or getattr(existing,'is_junction',lambda:False)():
             raise UpdateError('В папке приложения есть ссылки на другие папки. Автоматическое обновление остановлено.')
@@ -117,7 +129,7 @@ def stage_package(archive,target,version,cancelled=lambda:False):
                 if not path.parts or path.parts[0]!='TwitchTune':raise UpdateError('Неверная структура Windows-сборки.')
                 if len(path.parts)==1:continue
                 relative=PurePosixPath(*path.parts[1:])
-                if relative.parts[0] not in UNITS:raise UpdateError('В сборке обнаружены посторонние файлы.')
+                if relative.parts[0] not in units:raise UpdateError('В сборке обнаружены посторонние файлы.')
                 if member.is_dir():continue
                 if relative.name=='release-info.json' and member.file_size>65536:raise UpdateError('Некорректное описание сборки.')
                 key=str(relative).casefold()
@@ -126,17 +138,18 @@ def stage_package(archive,target,version,cancelled=lambda:False):
                 if cancelled():raise UpdateError('Обновление отменено.')
                 destination=stage/relative;destination.parent.mkdir(parents=True,exist_ok=True)
                 with zipped.open(member) as source,destination.open('wb') as output:shutil.copyfileobj(source,output)
-        if not (stage/'TwitchTune.exe').is_file() or not (stage/'_internal').is_dir():raise UpdateError('В обновлении нет готовой EXE-сборки.')
+        complete = all((stage/name).is_file() for name in DESKTOP_REQUIRED) if desktop else (stage/'_internal').is_dir()
+        if not (stage/'TwitchTune.exe').is_file() or not complete:raise UpdateError('В обновлении нет готовой EXE-сборки.')
         with (stage/'TwitchTune.exe').open('rb') as executable:
             if executable.read(2)!=b'MZ':raise UpdateError('В обновлении нет Windows-приложения.')
         info=json.loads((stage/'release-info.json').read_text(encoding='utf-8'))
-        if info.get('version')!=version or info.get('updater')!=1:raise UpdateError('Версия внутри архива не совпала с описанием.')
+        if info.get('version')!=version or info.get('updater')!=(2 if desktop else 1):raise UpdateError('Версия внутри архива не совпала с описанием.')
         return stage
     except Exception:
         shutil.rmtree(stage,ignore_errors=True);raise
 
 
-def launch_installer(stage,target,data,version,job):
+def launch_installer(stage,target,data,version,job, *, desktop=False):
     if sys.platform!='win32' or not getattr(sys,'frozen',False):raise UpdateError('Этот обновлятор устанавливает готовую Windows EXE-сборку.')
     target=Path(target).resolve();stage=Path(stage).resolve();data=Path(data).resolve();job=Path(job).resolve()
     if stage.parent!=target.parent or not stage.name.startswith('.TwitchTune-update-') or not (target/'TwitchTune.exe').is_file():
@@ -144,10 +157,12 @@ def launch_installer(stage,target,data,version,job):
     script=job/'apply_binary_update.ps1'
     shutil.copy2(Path(__file__).resolve().parent/'apply_binary_update.ps1',script)
     command=['powershell','-NoProfile','-ExecutionPolicy','Bypass','-File',str(script),
-             '-ParentProcessId',str(os.getpid()),'-InstallDir',str(target),'-StageDir',str(stage),'-DataDir',str(data),'-Version',version,
+             '-ParentProcessId',str(os.getppid() if desktop else os.getpid()),'-InstallDir',str(target),'-StageDir',str(stage),'-DataDir',str(data),'-Version',version,
              '-ReadyFile',str(job/'installer.ready')]
     with (job/'installer.log').open('wb') as log:
-        process=subprocess.Popen(command,cwd=job,creationflags=0x08000000,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT)
+        env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT='1')
+        env.pop('TWITCHTUNE_DESKTOP_EXECUTABLE', None)
+        process=subprocess.Popen(command,cwd=job,env=env,creationflags=0x08000000,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT)
     deadline=time.monotonic()+12
     while time.monotonic()<deadline:
         if (job/'installer.ready').is_file():return

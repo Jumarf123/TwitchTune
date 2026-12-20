@@ -15,6 +15,10 @@ $changed = New-Object System.Collections.Generic.List[string]
 $units = @('TwitchTune.exe','_internal','release-info.json','run_debug.bat')
 $install = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
 $stage = [IO.Path]::GetFullPath($StageDir).TrimEnd('\')
+if (Test-Path -LiteralPath (Join-Path $stage 'resources/app.asar')) {
+    # Staging has already been checked against DESKTOP_UNITS by the running engine.
+    $units = @(Get-ChildItem -LiteralPath $stage -Force | ForEach-Object { $_.Name })
+}
 $parent = [IO.Path]::GetDirectoryName($install)
 $DataDir = [IO.Path]::GetFullPath($DataDir)
 $backupRoot = Join-Path $DataDir 'update-backups'
@@ -93,7 +97,7 @@ try {
     $env:TWITCHTUNE_PROFILE_DIR=$DataDir
     $arguments='--update-health-file "'+$health+'"'
     if ($SmokeTest) {$arguments+=' --smoke-test'}
-    $child=Start-Process -FilePath (Join-Path $install 'TwitchTune.exe') -ArgumentList $arguments -WorkingDirectory $install -PassThru
+    $child=Start-Process -FilePath (Join-Path $install 'TwitchTune.exe') -ArgumentList $arguments -WorkingDirectory $install -WindowStyle Hidden -PassThru
     $deadline=[DateTime]::UtcNow.AddSeconds(45)
     while ([DateTime]::UtcNow -lt $deadline) {
         if ((Test-Path $health) -and [IO.File]::ReadAllText($health).Trim() -eq $Version) {

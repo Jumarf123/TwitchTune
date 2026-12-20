@@ -29,14 +29,15 @@ from web_dialogs import DialogProjection
 from web_waveform import read_peaks
 from web_spectrum import SpectrumFeed
 from web_playback import WebPlayback
+from release_version import VERSION
 
 TRACK_KEYS = ('id', 'title', 'artist', 'track', 'viewer', 'source', 'duration', 'status',
               'rating', 'rating_scale', 'comment', 'album_id', 'album_position', 'error',
               'reward_title', 'vip_priority', 'reward_priority', 'donation_priority',
-              'donation_amount', 'donation_currency', 'finished_at', 'rated_at')
-THEMES = ('violet', 'green', 'red', 'black')
+              'donation_provider', 'donation_amount', 'donation_currency', 'finished_at', 'rated_at')
+THEMES = ('eclipse', 'violet', 'green', 'red', 'black')
 SCENES = ('orbit', 'horizon', 'meter')
-DEFAULT_THEME = 'green'
+DEFAULT_THEME = 'eclipse'
 DEFAULT_SCENE = 'meter'
 OPT_IN = ('normalization', 'recovery', 'shareCards')
 PAGES = {'queue': 0, 'profiles': 1, 'history': 2, 'settings': 3, 'albums': 4, 'telegram': 5, 'ranking': 2}
@@ -190,7 +191,8 @@ class WebBridge(QObject):
         self.command.connect(self.dispatch, Qt.QueuedConnection)
         self.imported.connect(self.on_import, Qt.QueuedConnection)
         self.music_panels = {'vk': main.vk_settings, 'yandex': main.yandex_settings_box}
-        self.projection = DialogProjection({main.desktop_appearance, main.palette_options, *self.music_panels.values()})
+        self.projection = DialogProjection({main.desktop_appearance, main.palette_options, main.binary_updates,
+                                            main.donation_settings, *self.music_panels.values()})
         application.installEventFilter(self.projection)
         self.page = 'queue'
         self.album_id = None
@@ -261,6 +263,8 @@ class WebBridge(QObject):
         waveform = self.waveform_for(row)
         settings = main.settings_scroll.widget() if self.page == 'settings' else None
         controls, dialog = self.projection.snapshot(settings)
+        donations = self.projection.widget(main.donation_settings, root=True) if settings else None
+        updates = self.projection.widget(main.binary_updates, root=True) if settings else None
         music = {key: self.projection.widget(panel, root=True) for key, panel in self.music_panels.items()} if settings else None
         telegram = None
         if self.page == 'telegram' and not TELEGRAM_PAUSED:
@@ -278,7 +282,8 @@ class WebBridge(QObject):
         scene = prefs.get('scene', DEFAULT_SCENE)
         return {
             'ranking': {'streamStart': self.stream_start},
-            'desktop': {'keepRunning': bool(main.cfg.get('telegram_keep_running'))},
+            'desktop': {'keepRunning': bool(main.cfg.get('telegram_keep_running')), 'version': VERSION,
+                        'updateAvailable': bool(main.binary_updates.manifest)},
             'yandex': {'mode': main.cfg.get('yandex_auth', ''), 'checking': self.yandex_checking,
                        'sources': dict(SESSION_BROWSERS, cookies='Файл cookies.txt')},
             **self.library_view(),
@@ -306,7 +311,8 @@ class WebBridge(QObject):
                 'canConfigure': main.reward_settings_button.isEnabled(),
             },
             'log': main.log.toPlainText().splitlines()[-120:],
-            'settings': controls, 'musicSettings': music, 'dialog': dialog, 'telegram': telegram, 'telegramPaused': TELEGRAM_PAUSED,
+            'settings': controls, 'donationSettings': donations, 'musicSettings': music, 'updates': updates,
+            'dialog': dialog, 'telegram': telegram, 'telegramPaused': TELEGRAM_PAUSED,
             'network': {'ruRunning': bool(getattr(main, 'network_route', None) and main.network_route.running)},
             'gemini': {'configured': self.gemini_configured, 'models': MODELS},
             'lyricsIndex': self.index_configured,
@@ -797,11 +803,17 @@ class WebBridge(QObject):
         def using(model):
             self.main.incoming.emit('callback', (update_model, model))
 
+        blocked = []
+
         def done(result=None, error=''):
             if not active():
                 return
             selected, notice = result or ([], '')
-            self.lyrics = dict(self.lyrics, ai=dict(self.lyrics['ai'], loading=False, choices=selected, verified=True,
+            manual = bool(blocked and not selected and not error)
+            if manual:
+                url = next((link for link in blocked if link), '')
+                selected = [{'source': 'Genius', 'url': url, 'needsVerification': True}]
+            self.lyrics = dict(self.lyrics, ai=dict(self.lyrics['ai'], loading=False, choices=selected, verified=not manual,
                 notice=notice, error=error or ('' if selected else 'Прямые ссылки на эту песню не найдены.')))
             self.remember_lyrics()
             if len(selected) == 1:
@@ -815,13 +827,14 @@ class WebBridge(QObject):
                 if cancelled():
                     return []
                 records = (self.lyrics or {}).get('records', [])
-                return self.main.lyrics_resolver.search_page_links(artist, title, records, cancelled=cancelled)
+                return self.main.lyrics_resolver.search_page_links(artist, title, records, cancelled=cancelled,
+                                                                  on_blocked=blocked.append)
 
             return search_lyrics_links(key, artist, title, source_links, cancelled=cancelled, using=using,
                                        indexed=(lambda: indexed_links(artist, title, cancelled=cancelled))
                                        if use_index else None,
                                        confirm=lambda choices: self.main.lyrics_resolver.confirm_page_links(
-                                           choices, artist, title, cancelled=cancelled))
+                                           choices, artist, title, cancelled=cancelled, on_blocked=blocked.append))
 
         self.main.run_async(lookup, done, lambda error: done(error=str(error)))
 
@@ -924,6 +937,10 @@ class WebBridge(QObject):
                     return
                 record = dict(artistName=artist, trackName=title, plainLyrics=text, source=source,
                               sourceUrl=loaded['url'], recommended=True)
+                if source == 'Genius' and self.lyrics.get('ai'):
+                    self.lyrics = dict(self.lyrics, ai=dict(self.lyrics['ai'], error=''))
+                    if data.get('needsVerification'):
+                        self.lyrics['ai'].update(verified=True, choices=[loaded])
                 self.use_lyrics(row, record, artist, title)
                 self.notify('Текст загружен с ' + source)
                 self.publish()
@@ -941,6 +958,9 @@ class WebBridge(QObject):
             page_title = str(data.get('pageTitle') or title)[:300]
             window = GeniusVerification(url, receive, self.genius_browser_profile,
                                        expected=(artist, page_title) if data.get('exact') is True else None)
+            if data.get('needsVerification'):
+                # An unconfirmed URL must also match the artist, even on a direct hit.
+                window.target = None
         self.verification = window
 
         def forget():
@@ -949,3 +969,5 @@ class WebBridge(QObject):
 
         window.destroyed.connect(forget)
         window.show()
+        window.raise_()
+        window.activateWindow()

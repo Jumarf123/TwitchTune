@@ -42,7 +42,7 @@ test('Electron hosts the app, uses the Yandex choice and closes its owned engine
     assert.equal(await clipboardPermission('clipboard-read'), 'denied');
 
     const getState = () => page.evaluate(() => fetch('/api/state').then((response) => response.json()));
-    assert.equal((await getState()).preferences.theme, 'green');
+    assert.equal((await getState()).preferences.theme, 'eclipse');
     assert.equal((await getState()).network.ruRunning, true);
     assert.equal((await getState()).gemini.models.length, 3);
     const getZoom = () => desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getZoomFactor());
@@ -70,11 +70,24 @@ test('Electron hosts the app, uses the Yandex choice and closes its owned engine
     await expectZoom(1.2);
     await physicalZoom('Minus', 'х');
     await expectZoom(1.1);
+    const originalSize = await desktop.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0];
+      const size = win.getSize();
+      win.setSize(360, 440);
+      return size;
+    });
+    await page.waitForFunction(() => innerWidth >= 320 && innerWidth < 400 &&
+      document.documentElement.scrollWidth <= innerWidth &&
+      document.querySelector('.player-dock').getBoundingClientRect().bottom <= innerHeight);
+    await desktop.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setSize(...size), originalSize);
+    await expectZoom(1.1);
     await nativeZoom('0');
     await expectZoom(1);
 
     const pageButton = (name) => page.getByRole('navigation').getByRole('button', { name, exact: true });
     await pageButton('Настройки').click();
+    await page.getByRole('button', { name: 'Войти в DonationAlerts' }).waitFor();
+    await page.getByRole('button', { name: 'Подключить DonateX' }).waitFor();
     const vk = page.getByRole('heading', { name: /VK МУЗЫКА \/ СВОЙ АККАУНТ/i });
     await vk.waitFor();
     const settings = page.getByRole('main');

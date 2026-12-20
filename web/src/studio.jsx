@@ -299,6 +299,7 @@ export function Lyrics({ row, data, action, gemini, lyricsIndex, onClose, onConf
   const source = safeExternal(result?.sourceUrl);
   const lookup = { id: row.id, artist, title };
   const ai = view?.ai;
+  const manualGenius = ai?.choices?.some(item => item.source === 'Genius' && item.needsVerification);
   const [aiHint, setAiHint] = useState(false);
   const searchReady = gemini?.configured || Object.values(lyricsIndex || {}).some(Boolean);
   const siteLink = (site) => safeExternal(records.find((item) => item.source === site && item.recommended)?.sourceUrl);
@@ -306,7 +307,7 @@ export function Lyrics({ row, data, action, gemini, lyricsIndex, onClose, onConf
   const aiChoices = ai?.choices?.length > 0 && <div className="control-row lyrics-ai-links" aria-label="Найденные ссылки">
     {ai.choices.map((item) => <Button key={item.url} title={item.url} disabled={!!ai.opening}
       onClick={() => { setMore(false); action('lyrics-ai-open', { id: row.id, url: item.url }); }}>
-      Загрузить с {item.source}
+      {item.needsVerification ? 'Пройти проверку в ' : 'Загрузить с '}{item.source}
     </Button>)}
   </div>;
   const sourcePicker = (records.length > 1 || records.length === 1 && !result) &&
@@ -360,7 +361,7 @@ export function Lyrics({ row, data, action, gemini, lyricsIndex, onClose, onConf
         {row.source === 'SoundCloud' && <Button icon={FileText} kind="subtle"
           onClick={() => { setMore(false); action('description', { id: row.id }); }}>Описание SoundCloud</Button>}
       </div>
-      {hasText && aiChoices}
+      {hasText && !manualGenius && aiChoices}
       {ai?.notice && <p className="control-text">{ai.notice}</p>}
     </div>}
     {aiHint && !searchReady && <div className="control-row">
@@ -368,7 +369,15 @@ export function Lyrics({ row, data, action, gemini, lyricsIndex, onClose, onConf
       <Button onClick={() => onConfigure(reading())}>Настроить поиск</Button>
     </div>}
     {lookupStatus && <p className="control-text lyrics-status" role="status" title={lookupStatus}>{lookupStatus}</p>}
-    {!hasText && aiChoices}
+    {manualGenius && <p className="control-text" role="status">
+      Автоматически проверить страницу не удалось. Если Genius покажет капчу, пройди её в отдельном окне.
+    </p>}
+    {(!hasText || manualGenius) && aiChoices}
+    {ai?.error && !ai.loading && !manualGenius && <div className="control-row">
+      <Button disabled={!!view?.siteSearch} onClick={() => action('lyrics-verify', { ...lookup, source: 'Genius' })}>
+        Открыть в Genius
+      </Button>
+    </div>}
     {editing ? <form className="control-stack" onSubmit={(event) => {
       event.preventDefault();
       action('lyrics-save', { id: row.id, text: manual });

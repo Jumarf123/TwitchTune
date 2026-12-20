@@ -24,6 +24,7 @@ $arguments = @(
     '--name', 'TwitchTuneWeb', '--contents-directory', '_internal',
     '--additional-hooks-dir', 'hooks', '--icon', 'assets/twitchtune.ico',
     '--add-data', 'assets;assets',
+    '--add-data', 'apply_binary_update.ps1;.',
     '--distpath', $distPath,
     '--add-binary', "$ffmpeg;ffmpeg",
     '--add-binary', "$ffprobe;ffmpeg",

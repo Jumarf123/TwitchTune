@@ -85,7 +85,7 @@ test('production browser: import, playback, original review, beat, lyrics, histo
     assert.equal(new URL(page.url()).hash, '');
 
     const getState = () => page.evaluate(() => fetch('/api/state').then((response) => response.json()));
-    assert.equal((await getState()).preferences.theme, 'green');
+    assert.equal((await getState()).preferences.theme, 'eclipse');
     assert.equal((await getState()).preferences.scene, 'meter');
     const openPage = (name) => page.getByRole('navigation').getByRole('button', { name, exact: true }).click();
     const queue = () => page.getByRole('region', { name: 'Очередь', exact: true });
@@ -274,11 +274,14 @@ test('production browser: import, playback, original review, beat, lyrics, histo
       const save = document.querySelector('.save-score').getBoundingClientRect();
       const inputs = document.querySelector('.review-inputs').getBoundingClientRect();
       const criteria = document.querySelector('.criteria').getBoundingClientRect();
-      return Math.abs(queue.top - review.top) < 2 && queue.right < review.left &&
-        save.bottom <= review.bottom && review.bottom <= player.top && player.bottom <= innerHeight &&
-        criteria.bottom <= inputs.bottom && document.documentElement.scrollWidth <= innerWidth;
+      return {
+        alignment: Math.abs(queue.top - review.top) < 2 && queue.right < review.left,
+        dock: save.bottom <= review.bottom && review.bottom <= player.top && player.bottom <= innerHeight,
+        criteriaFit: criteria.bottom <= inputs.bottom,
+        noHorizontalOverflow: document.documentElement.scrollWidth <= innerWidth,
+      };
     });
-    assert(await inspectStudio());
+    assert.deepEqual(await inspectStudio(), { alignment: true, dock: true, criteriaFit: true, noHorizontalOverflow: true });
     assert.equal(await page.getByRole('button', { name: 'Вид для эфира', exact: true }).count(), 0);
     assert.equal(await page.getByText('Guilty Knight', { exact: true }).count(), 0);
     await player().getByRole('img', { name: 'Спектр звука' }).waitFor();
@@ -286,14 +289,60 @@ test('production browser: import, playback, original review, beat, lyrics, histo
     await queue().getByRole('textbox', { name: 'Ссылка на трек' }).waitFor();
     await queue().getByRole('button', { name: 'Удалить Ритм', exact: true }).waitFor();
     assert.equal(await review().getByRole('textbox', { name: 'Комментарий' }).count(), 1);
+    for (const viewport of [{ width: 390, height: 844 }, { width: 345, height: 410 }]) {
+      await page.setViewportSize(viewport);
+      await queue().getByRole('heading', { name: 'Очередь' }).waitFor();
+      assert.equal(await review().isVisible(), false);
+      assert(await queue().getByRole('button', { name: /Воспроизвести/ }).first().isVisible());
+      assert(await player().getByRole('slider', { name: 'Громкость' }).isVisible());
+      const requestForm = queue().getByRole('textbox', { name: 'Ссылка на трек' });
+      if (viewport.height <= 490) {
+        assert.equal(await requestForm.isVisible(), false);
+        const toggle = queue().getByRole('button', { name: 'Добавить заявку' });
+        await toggle.click();
+        await requestForm.waitFor();
+        await toggle.click();
+        await requestForm.waitFor({ state: 'hidden' });
+      } else {
+        assert(await requestForm.isVisible());
+      }
+      const firstRecord = await queue().locator('.track-row').first().evaluate((row) => {
+        const list = row.closest('.queue-scroll');
+        const region = list.getBoundingClientRect();
+        const record = row.getBoundingClientRect();
+        return { listTop: region.top, listBottom: region.bottom, recordTop: record.top, recordBottom: record.bottom,
+          scrollTop: list.scrollTop, height: innerHeight };
+      });
+      assert(firstRecord.recordBottom <= Math.min(firstRecord.listBottom, firstRecord.height), JSON.stringify(firstRecord));
+      const compactFits = () => page.evaluate(() => {
+        const dock = document.querySelector('.player-dock').getBoundingClientRect();
+        const pane = document.querySelector('.main-layout.has-review .studio, .main-layout:not(.has-review) .queue-panel')
+          .getBoundingClientRect();
+        return document.documentElement.scrollWidth <= innerWidth && pane.right <= innerWidth &&
+          pane.bottom <= dock.top && dock.bottom <= innerHeight;
+      });
+      assert(await compactFits());
+      await queue().getByRole('button', { name: 'Оценка', exact: true }).click();
+      assert.equal(await queue().isVisible(), false);
+      assert(await review().getByRole('button', { name: 'Сохранить оценку' }).isVisible());
+      assert(await compactFits());
+      await review().getByRole('button', { name: 'Скрыть оценку' }).click();
+      assert(await queue().isVisible());
+      const screenshot = viewport.width === 390 ? process.env.TWITCHTUNE_TEST_MOBILE_SCREENSHOT : process.env.TWITCHTUNE_TEST_MINI_SCREENSHOT;
+      if (screenshot) {
+        const dismiss = page.getByRole('button', { name: 'Закрыть уведомление' });
+        if (await dismiss.isVisible()) await dismiss.click();
+        await page.screenshot({ path: screenshot });
+      }
+    }
     if (process.env.TWITCHTUNE_TEST_SCREENSHOT) {
+      await page.setViewportSize({ width: 1100, height: 550 });
       const dismiss = page.getByRole('button', { name: 'Закрыть уведомление' });
       if (await dismiss.isVisible()) await dismiss.click();
       const viewer = page.getByRole('textbox', { name: 'Ник зрителя', exact: true });
       const enteredViewer = await viewer.inputValue();
       await viewer.clear();
       await viewer.blur();
-      await page.setViewportSize({ width: 1100, height: 550 });
       await page.screenshot({ path: process.env.TWITCHTUNE_TEST_SCREENSHOT });
       await viewer.fill(enteredViewer);
     }
@@ -341,10 +390,10 @@ test('production browser: import, playback, original review, beat, lyrics, histo
     });
     const thumbColor = () => page.locator('.main-layout').evaluate((element) =>
       getComputedStyle(element, '::-webkit-scrollbar-thumb').backgroundColor);
-    const greenThumb = await thumbColor();
-    assert.notEqual(greenThumb, 'rgba(0, 0, 0, 0)');
+    const defaultThumb = await thumbColor();
+    assert.notEqual(defaultThumb, 'rgba(0, 0, 0, 0)');
     await page.getByRole('button', { name: 'Фиолетовый', exact: true }).click();
-    assert.notEqual(await thumbColor(), greenThumb);
+    assert.notEqual(await thumbColor(), defaultThumb);
     await page.getByRole('checkbox', { name: /Показывать/ }).uncheck();
     await waitState(async () => {
       const state = await (await fetch('/api/state')).json();
@@ -410,6 +459,8 @@ test('production browser: import, playback, original review, beat, lyrics, histo
     await ranking.getByText('66/66', { exact: true }).waitFor();
 
     await page.setViewportSize({ width: 390, height: 844 });
+    await ranking.getByRole('button', { name: /^Сигнал.*web_tester/ }).click();
+    await review().getByRole('heading', { name: 'Оценка', exact: true }).waitFor();
     assert.equal(await reviewFits(), true);
     assert.deepEqual(errors, []);
     assert(!diagnostics().includes('Traceback'), diagnostics());

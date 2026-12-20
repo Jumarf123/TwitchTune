@@ -134,11 +134,15 @@ def genius_artist_score(artist, record):
     return (score if artist else 1), ', '.join(dict.fromkeys(names))
 
 
+class GeniusVerificationRequired(LyricsError):
+    """The HTTP reader cannot confirm the page. Offer the interactive browser."""
+
+
 class GeniusProvider:
     def __init__(self):self.blocked_until=0
     def fetch(self,url,params=None,cancelled=lambda:False):
         if time.monotonic()<self.blocked_until:
-            raise LyricsError('Genius временно недоступен.')
+            raise GeniusVerificationRequired('Genius временно недоступен.')
         deadline=time.monotonic()+15
         try:
             with requests.get(url,params=params,stream=True,timeout=(3,7),headers={'User-Agent':'TwitchTune/0.9 lyrics reader','Accept':'application/json,text/html'}) as response:
@@ -153,21 +157,28 @@ class GeniusProvider:
                     if not math.isfinite(delay):delay=30
                     delay=max(1,delay)
                     self.blocked_until=time.monotonic()+delay
-                    raise LyricsError('Genius временно занят.')
+                    raise GeniusVerificationRequired('Genius временно занят.')
                 if response.status_code==403:
                     self.blocked_until=time.monotonic()+60
-                    raise LyricsError('Genius ограничил доступ к странице.')
+                    raise GeniusVerificationRequired('Genius ограничил доступ к странице.')
+                if response.status_code == 404:
+                    raise LyricsError('Страница Genius не найдена.')
                 response.raise_for_status()
                 data=bytearray()
                 for chunk in response.iter_content(65536):
                     if cancelled():return ''
-                    if time.monotonic()>deadline:raise LyricsError('Genius не ответил вовремя.')
+                    if time.monotonic()>deadline:raise GeniusVerificationRequired('Genius не ответил вовремя.')
                     data.extend(chunk)
                     if len(data)>3_000_000:raise LyricsError('Слишком большой ответ Genius.')
-                return data.decode('utf-8',errors='replace')
+                body = data.decode('utf-8',errors='replace')
+                if response.headers.get('cf-mitigated') == 'challenge' or (
+                        'data-lyrics-container' not in body and
+                        re.search(r'_cf_chl_opt|/cdn-cgi/challenge-platform/|<title>\s*(?:Just a moment|Attention Required|Captcha)', body, re.I)):
+                    raise GeniusVerificationRequired('Genius запрашивает проверку.')
+                return body
         except requests.RequestException:
             self.blocked_until=max(self.blocked_until,time.monotonic()+15)
-            raise LyricsError('Не удалось связаться с Genius.') from None
+            raise GeniusVerificationRequired('Не удалось связаться с Genius.') from None
     def candidates(self,artist,title,*,cancelled=lambda:False):
         if cancelled():return []
         primary, featured = lyric_search_title(artist, title)

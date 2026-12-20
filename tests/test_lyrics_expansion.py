@@ -25,6 +25,34 @@ SOUNDCLOUD_TITLE = 'почти рассвет + animegirl88 + athysue'
 
 
 class LyricsExpansionTests(unittest.TestCase):
+    def test_ai_opens_genius_interactively_only_when_http_confirmation_is_blocked(self):
+        for status, body, link in [
+                (403, '', GENIUS), (429, '', GENIUS), (503, '', GENIUS),
+                (200, '<title>Just a moment...</title>', GENIUS), (403, '', '')]:
+            with self.subTest(status=status, link=link):
+                resolver = LyricsResolver(Mock())
+                self.addCleanup(resolver.pool.shutdown)
+                resolver.rerura.links = Mock(return_value=[])
+                response = Mock(status_code=status, headers={}, iter_content=lambda _: [body.encode()])
+                response.__enter__ = Mock(return_value=response)
+                response.__exit__ = Mock(return_value=False)
+                main = SimpleNamespace(closing=False, incoming=Mock(), lyrics_resolver=resolver,
+                                       run_async=lambda work, done, failed: done(work()))
+                bridge = SimpleNamespace(main=main, next_lyrics_revision=lambda: 1, publish=Mock(),
+                    lyrics={'id': 42, 'artist': 'Test Artist', 'title': 'Test Song'},
+                    verify_lyrics=Mock(), remember_lyrics=Mock())
+                bridge.load_ai_lyrics = MethodType(WebBridge.load_ai_lyrics, bridge)
+                with patch('web_bridge.get_gemini_key', return_value='key'), \
+                        patch('lyrics_gemini.find_lyrics_links', return_value=[lyric_link(link)] if link else []), \
+                        patch('lyrics_resolver.get_index_key', return_value=''), \
+                        patch('lyrics_sources.requests.get', return_value=response):
+                    WebBridge.search_ai_lyrics(bridge, {'id': 42}, {})
+                bridge.verify_lyrics.assert_called_once_with({'id': 42}, {
+                    'source': 'Genius', 'artist': 'Test Artist', 'title': 'Test Song',
+                    'url': link, 'exact': True, 'needsVerification': True})
+                self.assertFalse(bridge.lyrics['ai']['verified'])
+                self.assertFalse(bridge.lyrics['ai']['error'])
+
     def test_indexes_find_direct_genius_page_with_translated_title_and_featured_artists(self):
         title = 'экстрасенсорика (extrasensory) – почти рассвет (Almost Dawn) Lyrics'
 

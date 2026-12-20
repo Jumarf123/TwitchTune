@@ -160,9 +160,9 @@ class AppTests(unittest.TestCase):
         self.assertEqual(module.load_config(module.APP)['volume'], 45)
         with patch.object(module, 'VERSION', '1.1.12'):
             start(False)
-        with patch.object(module, 'VERSION', '1.1.14'), patch.object(module, 'notes_text', return_value='Новый выпуск'):
+        with patch.object(module, 'VERSION', '99.0.0'), patch.object(module, 'notes_text', return_value='Новый выпуск'):
             start(True)
-        self.assertEqual(module.load_config(module.APP)['last_release_notes_version'], '1.1.14')
+        self.assertEqual(module.load_config(module.APP)['last_release_notes_version'], '99.0.0')
 
     def test_new_twitch_request_notifies_once_and_manual_add_is_silent(self):
         event = dict(id='track-notice', user_name='Viewer', user_id='42',

@@ -7,7 +7,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from lyrics import LyricsError,exact_match,normalized,song_query,plain_text
 from lyrics_index import confirm_genius_links, get_index_key
 from lyrics_rerura import ReruraProvider
-from lyrics_sources import GeniusProvider,YandexLyricsProvider,LyricsOvhProvider,VKLyricsProvider,genius_result_matches
+from lyrics_sources import GeniusProvider, GeniusVerificationRequired, YandexLyricsProvider, LyricsOvhProvider, VKLyricsProvider, genius_result_matches
 
 
 def combine_records(*groups):
@@ -31,7 +31,7 @@ class LyricsResolver:
         self.source_lock=threading.Lock();self.scans=OrderedDict()
         self.pool=ThreadPoolExecutor(max_workers=8, thread_name_prefix='lyrics')
 
-    def search_page_links(self, artist, title, records=(), *, cancelled=lambda: False):
+    def search_page_links(self, artist, title, records=(), *, cancelled=lambda: False, on_blocked=None):
         links = {'Genius': [], 'ReRuRa': []}
         for record in records:
             source, url = record.get('source'), record.get('sourceUrl')
@@ -54,13 +54,16 @@ class LyricsResolver:
                 source = pending.pop(future)
                 try:
                     links[source] = future.result()
+                except GeniusVerificationRequired:
+                    if on_blocked:
+                        on_blocked('')
                 except LyricsError:
                     continue
         for future in pending:
             future.cancel()
         return [] if cancelled() else [url for urls in links.values() for url in urls[:2]]
 
-    def confirm_page_links(self, choices, artist, title, *, cancelled=lambda: False):
+    def confirm_page_links(self, choices, artist, title, *, cancelled=lambda: False, on_blocked=None):
         genius_urls = [item['url'] for item in choices if item['source'] == 'Genius']
         confirmed = {}
         if genius_urls:
@@ -75,13 +78,19 @@ class LyricsResolver:
                 if choice['source'] == 'Genius':
                     return self.genius.page(choice['url'], artist, title, verify_artist=True, cancelled=cancelled)
                 return self.rerura.page(choice['url'], artist, title, cancelled=cancelled)
+            except GeniusVerificationRequired:
+                raise
             except LyricsError:
                 return None
 
         pending = [(choice, self.pool.submit(read, choice)) for choice in choices if choice['url'] not in confirmed]
         for choice, future in pending:
-            if future.result():
-                confirmed[choice['url']] = choice
+            try:
+                if future.result():
+                    confirmed[choice['url']] = choice
+            except GeniusVerificationRequired:
+                if on_blocked and not cancelled():
+                    on_blocked(choice['url'])
         return [] if cancelled() else [confirmed[item['url']] for item in choices if item['url'] in confirmed]
 
     def search_sources(self, artist, title, duration=0, *, row=None, force=False,

@@ -1,2 +1,3 @@
-VERSION='1.1.13'
-UPDATE_URL='https://github.com/Swerxxx/TwitchTune/releases/latest/download/latest.json'
+VERSION='1.2.0'
+UPDATE_URL='https://github.com/Jumarf123/TwitchTune/releases/latest/download/latest.json'
+DESKTOP_UPDATE_URL='https://github.com/Jumarf123/TwitchTune/releases/latest/download/latest-desktop.json'
