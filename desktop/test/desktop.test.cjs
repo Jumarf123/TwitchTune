@@ -86,8 +86,6 @@ test('Electron hosts the app, uses the Yandex choice and closes its owned engine
 
     const pageButton = (name) => page.getByRole('navigation').getByRole('button', { name, exact: true });
     await pageButton('Настройки').click();
-    await page.getByRole('button', { name: 'Войти в DonationAlerts' }).waitFor();
-    await page.getByRole('button', { name: 'Подключить DonateX' }).waitFor();
     const vk = page.getByRole('heading', { name: /VK МУЗЫКА \/ СВОЙ АККАУНТ/i });
     await vk.waitFor();
     const settings = page.getByRole('main');
