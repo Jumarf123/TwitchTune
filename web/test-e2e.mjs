@@ -708,7 +708,10 @@ test('drop MP3 files and reorder the queue without interrupting playback', { tim
       const s = await (await fetch('/api/state')).json();
       return s.player.playing && s.now?.title === 'Один';
     });
+    await player.getByText('Один', { exact: true }).waitFor();
+    await button('Пауза').waitFor();
     await rows.first().locator('.track-select').click();
+    await page.locator('.queue-selected').getByText('Один', { exact: true }).waitFor();
     await button('Завершить').click();
     await player.getByText('На паузе', { exact: true }).waitFor();
     const finished = await state();
