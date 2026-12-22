@@ -32,6 +32,7 @@ class FakePlayer:
     def pause(self): self.state = QMediaPlayer.PausedState
     def stop(self): self.state = QMediaPlayer.StoppedState
     def setSource(self, source): self.source = source
+    def setPosition(self, value): self.position = value
     def playbackState(self): return self.state
 
 
@@ -464,7 +465,7 @@ class AppTests(unittest.TestCase):
         self.window.refresh()
         return album, ids, self.window.store.album_request(album)
 
-    def test_whole_album_plays_in_order_and_gets_one_rating_in_history(self):
+    def test_album_waits_for_manual_next_and_gets_one_rating_in_history(self):
         album, ids, parent = self.ready_album()
         next_id = self.ready('next_viewer')
         self.window.albums_panel.open_album(album)
@@ -475,16 +476,19 @@ class AppTests(unittest.TestCase):
         self.assertEqual(self.window.playing_track_id(), ids[0])
         self.window.media_status(QMediaPlayer.EndOfMedia)
         self.assertEqual(self.window.current, parent['id'])
+        self.assertEqual(self.window.playing_track_id(), ids[0])
+        self.assertEqual(self.window.player.playbackState(), QMediaPlayer.PausedState)
+        self.window.skip_current()
         self.assertEqual(self.window.playing_track_id(), ids[1])
         self.assertEqual(self.window.history_list.count(), 0)
         self.window.media_status(QMediaPlayer.EndOfMedia)
-        self.assertIsNone(self.window.current)
+        self.assertEqual(self.window.current, parent['id'])
         self.assertEqual(self.window.store.get(next_id)['status'],'Готово')
         self.assertEqual(self.window.store.get(parent['id'])['status'], 'Ждёт оценки')
         self.assertEqual(self.window.history_list.count(), 0)
         self.assertTrue(all(s.value()==4 for s in self.window.criterion_spins.values()))
         self.window.save_rating()
-        self.assertIsNone(self.window.current)
+        self.assertEqual(self.window.current, parent['id'])
         self.assertEqual(self.window.history_list.count(), 1)
         self.assertEqual(self.window.store.get(parent['id'])['rating'], 44)
         self.assertTrue(all(self.window.store.get(i)['rating'] is None for i in ids))
@@ -545,7 +549,7 @@ class AppTests(unittest.TestCase):
         self.assertFalse(Path(parent['album_folder']).exists())
         self.assertEqual(self.window.albums_panel.stack.currentIndex(),0)
 
-    def test_deleting_playing_album_advances_and_closes_child_lyrics(self):
+    def test_deleting_playing_album_stops_and_closes_child_lyrics(self):
         album,ids,parent=self.ready_album()
         other=self.ready('other')
         self.window.next_track()
@@ -555,7 +559,8 @@ class AppTests(unittest.TestCase):
             self.window.delete_album(album)
         lyrics.reject.assert_called_once()
         self.window.lyrics_window=None
-        self.assertEqual(self.window.current,other)
+        self.assertIsNone(self.window.current)
+        self.assertEqual(self.window.store.get(other)['status'], 'Готово')
         self.assertFalse(Path(parent['album_folder']).exists())
 
     def test_profile_shows_one_average_for_legacy_and_new_ratings(self):
@@ -634,7 +639,7 @@ class AppTests(unittest.TestCase):
         self.window.next_track()
         self.assertEqual(self.window.current, ident)
         self.window.media_status(QMediaPlayer.EndOfMedia)
-        self.assertIsNone(self.window.current)
+        self.assertEqual(self.window.current, ident)
         self.assertEqual(self.window.store.get(ident)['status'], 'Ждёт оценки')
         self.window.play_row(self.window.store.get(ident))
         self.window.skip_current()
@@ -644,15 +649,46 @@ class AppTests(unittest.TestCase):
     def test_natural_end_stops_with_next_ready_then_manual_next_starts_it(self):
         first,second=self.ready('first'),self.ready('second')
         self.window.next_track();self.window.media_status(QMediaPlayer.EndOfMedia)
-        self.assertIsNone(self.window.current)
+        self.assertEqual(self.window.current, first)
         self.assertFalse(self.window.waiting_paid)
-        self.assertEqual(self.window.player.playbackState(),QMediaPlayer.StoppedState)
+        self.assertEqual(self.window.player.playbackState(),QMediaPlayer.PausedState)
         self.assertEqual(self.window.store.get(first)['status'],'Ждёт оценки')
         self.assertEqual(self.window.store.get(second)['status'],'Готово')
         self.window.handle_event('queue',None)
-        self.assertIsNone(self.window.current)
+        self.assertEqual(self.window.current, first)
         self.window.skip_current()
         self.assertEqual(self.window.current,second)
+        self.assertEqual(self.window.store.get(first)['completion_status'], 'Прослушано')
+
+    def test_finish_button_pauses_in_place_and_manual_next_preserves_skip(self):
+        first, second = self.ready('a'), self.ready('b')
+        self.window.next_track()
+        self.window.list.setCurrentRow(0)
+        self.window.player.setPosition(1250)
+        self.window.skip_selected()
+        self.assertEqual(self.window.current, first)
+        self.assertEqual(self.window.player.playbackState(), QMediaPlayer.PausedState)
+        self.assertEqual(self.window.player.position, 1250)
+        self.assertEqual(self.window.store.get(second)['status'], 'Готово')
+        self.window.play_row(self.window.store.get(second))
+        self.assertEqual(self.window.store.get(first)['completion_status'], 'Пропущено')
+
+    def test_end_retains_source_replays_and_keeps_saved_rating(self):
+        first, second = self.ready('a'), self.ready('b')
+        self.window.next_track()
+        source = self.window.player.source
+        self.window.player.setPosition(6000)
+        self.window.media_status(QMediaPlayer.EndOfMedia)
+        self.assertEqual(self.window.player.position, 0)
+        self.assertEqual(self.window.player.source, source)
+        self.window.store.rate(first, 9)
+        self.window.toggle()
+        self.assertEqual(self.window.current, first)
+        self.assertEqual(self.window.player.playbackState(), QMediaPlayer.PlayingState)
+        self.window.skip_current()
+        self.assertEqual(self.window.current, second)
+        self.assertEqual(self.window.store.get(first)['status'], 'Прослушано')
+        self.assertEqual(self.window.store.get(first)['rating'], 9)
 
     def test_skip_plays_next_and_previous_really_goes_back(self):
         first, second = self.ready('a'), self.ready('b')
@@ -1036,18 +1072,20 @@ class AppTests(unittest.TestCase):
         self.assertFalse(self.window.deck.timer.isActive())
 
     def test_album_twitch_completion_waits_for_last_track(self):
-        from test_albums import album_metadata
-        album, ids=self.window.store.add_album(album_metadata(),Path(self.folder.name)/'album',
-                                               redemption='album-request',reward_id='reward')
-        parent=self.window.store.album_request(album)
-        self.window.twitch_completions.bind(dict(id='album-request',reward={'id':'reward'},broadcaster_user_id='channel'),'app')
-        self.window.current=parent['id']; self.window.album_track_index=0
-        with patch.object(self.window,'play_album_at') as next_track:
-            self.window.media_status(QMediaPlayer.EndOfMedia)
-            next_track.assert_called_once_with(album,1)
-        state=lambda:self.window.store.db.execute("SELECT state FROM twitch_completions WHERE redemption='album-request'").fetchone()[0]
-        self.assertEqual(state(),'waiting')
-        self.window.album_track_index=1
+        album, ids, parent = self.ready_album()
+        with self.window.store.db:
+            self.window.store.db.execute("UPDATE queue SET redemption='album-request',reward_id='reward' WHERE id=?",
+                                         (parent['id'],))
+        self.window.twitch_completions.bind(dict(id='album-request', reward={'id': 'reward'},
+                                                 broadcaster_user_id='channel'), 'app')
+        self.window.next_track()
+        self.window.media_status(QMediaPlayer.EndOfMedia)
+        self.assertEqual(self.window.playing_track_id(), ids[0])
+        state = lambda: self.window.store.db.execute(
+            "SELECT state FROM twitch_completions WHERE redemption='album-request'").fetchone()[0]
+        self.assertEqual(state(), 'waiting')
+        self.window.skip_current()
+        self.assertEqual(self.window.playing_track_id(), ids[1])
         self.window.media_status(QMediaPlayer.EndOfMedia)
         self.assertEqual(state(),'awaiting_rating')
 
@@ -1061,7 +1099,7 @@ class AppTests(unittest.TestCase):
         state=self.window.store.db.execute("SELECT state FROM twitch_completions WHERE redemption='request'").fetchone()[0]
         self.assertEqual(state,'awaiting_rating')
         self.assertEqual(self.window.store.get(ident)['status'],'Ждёт оценки')
-        self.assertIsNone(self.window.current)
+        self.assertEqual(self.window.current, ident)
         other=self.ready()
         self.window.store.db.execute("UPDATE queue SET redemption='skipped',reward_id='reward' WHERE id=?",(other,))
         self.window.store.db.commit()
@@ -1150,7 +1188,7 @@ class AppTests(unittest.TestCase):
         self.window.comment.setText('Отзыв после прослушивания')
         self.window.next_track()
         self.window.media_status(QMediaPlayer.EndOfMedia)
-        self.assertIsNone(self.window.current)
+        self.assertEqual(self.window.current, first)
         self.assertEqual(self.window.store.get(second)['status'],'Готово')
         self.assertEqual(self.window.list.count(), 2)
         self.assertEqual(self.window.store.get(first)['status'], 'Ждёт оценки')
@@ -1563,7 +1601,7 @@ class AppTests(unittest.TestCase):
             self.assertTrue(dialog.search_button.isEnabled())
             dialog.reject()
 
-    def test_delete_current_track_removes_file_and_plays_next(self):
+    def test_delete_current_track_removes_file_and_stops(self):
         from PySide6.QtWidgets import QMessageBox
         first, second = self.ready('a'), self.ready('b')
         folder = module.APP/'tracks'
@@ -1577,7 +1615,8 @@ class AppTests(unittest.TestCase):
             self.window.delete_selected()
         self.assertIsNone(self.window.store.get(first))
         self.assertFalse(audio.exists())
-        self.assertEqual(self.window.current,second)
+        self.assertIsNone(self.window.current)
+        self.assertEqual(self.window.store.get(second)['status'], 'Готово')
         self.assertEqual(self.window.history_list.count(),0)
 
     def test_delete_confirmation_can_be_cancelled(self):
@@ -1623,7 +1662,7 @@ class AppTests(unittest.TestCase):
         self.assertEqual(check.call_args.args[0]['yandex_profiles']['firefox'],'C:/TestFirefoxProfile')
         self.assertEqual(self.window.yandex_session_info.text(),'Сессия найдена')
 
-    def test_canceled_redemption_stops_current_song_deletes_files_and_plays_next(self):
+    def test_canceled_redemption_stops_current_song_and_deletes_files(self):
         first=self.window.store.add('https://youtu.be/first','Viewer','order-first')
         cache=module.APP/'tracks';cache.mkdir(exist_ok=True)
         audio=cache/(first+'.mp3');audio.write_bytes(b'audio')
@@ -1637,7 +1676,8 @@ class AppTests(unittest.TestCase):
         self.window.redemption_updated({'id':'order-first','status':'canceled'})
         self.assertIsNone(self.window.store.get(first))
         self.assertFalse(audio.exists());self.assertFalse(cover.exists())
-        self.assertEqual(self.window.current,second)
+        self.assertIsNone(self.window.current)
+        self.assertEqual(self.window.store.get(second)['status'], 'Готово')
         self.assertEqual(self.window.store.profiles()[0]['average'],2)
         self.assertFalse(self.window.store.update_download(first,status='Готово'))
         self.window.redeem({'id':'order-first','user_name':'Viewer','user_input':'https://youtu.be/first'})

@@ -685,6 +685,35 @@ test('drop MP3 files and reorder the queue without interrupting playback', { tim
     assert.equal(after.selected.id, before.selected.id);
     assert.equal(after.currentId, before.currentId);
     assert(after.player.playing);
+    const player = page.getByRole('region', { name: 'Плеер', exact: true });
+    const slider = player.getByRole('slider', { name: 'Позиция воспроизведения' });
+    await slider.press('End');
+    await player.getByText('На паузе', { exact: true }).waitFor();
+    await page.waitForFunction(async () => {
+      const { player } = await (await fetch('/api/state')).json();
+      return player.ended && !player.playing && player.position === 0;
+    });
+    const ended = await state();
+    assert.equal(ended.currentId, before.currentId);
+    assert.equal(ended.now.title, 'Два');
+    await page.waitForFunction(() => document.querySelector('.timeline input').value === '0');
+    assert.equal(ended.queue[1].status, 'Ждёт оценки');
+    assert.equal(ended.queue[0].status, 'Готово');
+    await button('Воспроизвести').click();
+    await button('Пауза').waitFor();
+    assert.equal((await state()).currentId, before.currentId);
+    await slider.press('End');
+    await button('Следующий трек').click();
+    await page.waitForFunction(async () => {
+      const s = await (await fetch('/api/state')).json();
+      return s.player.playing && s.now?.title === 'Один';
+    });
+    await rows.first().locator('.track-select').click();
+    await button('Завершить').click();
+    await player.getByText('На паузе', { exact: true }).waitFor();
+    const finished = await state();
+    assert.equal(finished.now.title, 'Один');
+    assert.equal(finished.queue[2].status, 'Готово');
     await page.setViewportSize({ width: 360, height: 720 });
     assert(await rows.first().evaluate(row => row.scrollWidth <= row.clientWidth && row.getBoundingClientRect().right <= innerWidth));
     assert.deepEqual(errors, []);

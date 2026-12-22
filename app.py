@@ -221,6 +221,7 @@ class Main(QMainWindow):
         self.interface_style = normalize_interface_style(self.cfg.get('interface_style', self.cfg.get('button_style')))
         self.client = None
         self.current = None
+        self.track_ended = False
         self.review_id = None
         self.lyrics_client = LyricsClient()
         self.lyrics_resolver = LyricsResolver(self.lyrics_client, settings=self.service_settings,store=self.store)
@@ -1736,8 +1737,9 @@ class Main(QMainWindow):
             self.log.appendPlainText('Альбом ещё не скачан целиком. Открой «Альбомы» и проверь загрузку.')
             return
         if self.current and self.current!=parent['id']:
-            self.store.finish(self.current)
+            self.finish_if_playing('Прослушано')
         self.player.stop()
+        self.track_ended = False
         self.current=parent['id']
         self.album_track_id=tracks[index]['id']
         self.album_track_index=index
@@ -2528,8 +2530,6 @@ class Main(QMainWindow):
                 if remaining and not self.closing:
                     self.log.appendPlainText('Заявка удалена, но её файл пока занят другой программой и остался в папке tracks.')
             QTimer.singleShot(800, retry_cleanup)
-        if playing:
-            self.next_track()
         self.refresh()
         self.log.appendPlainText('Удалён трек: ' + row['title'])
 
@@ -2539,7 +2539,7 @@ class Main(QMainWindow):
     def play_row(self, row, *, playback_path=None, autoplay=True, output_gain=1.):
         if row and row['source']=='Альбом':
             if row['id']==self.current:
-                self.player.play()
+                self.resume_current()
             else:
                 self.play_album_at(row['album_id'],0)
             return
@@ -2550,11 +2550,11 @@ class Main(QMainWindow):
             self.log.appendPlainText('Аудиофайл не найден: ' + row['path'])
             return
         if self.current == row['id']:
-            self.player.play()
+            self.resume_current()
             return
-        if self.current:
-            self.store.finish(self.current, 'Прослушано')
+        self.finish_if_playing('Прослушано')
         self.player.stop()
+        self.track_ended = False
         self.current = row['id']
         self.store.update(row['id'], status='Играет')
         self.set_playback_source(playback_path or row['path'], output_gain)
@@ -2579,34 +2579,42 @@ class Main(QMainWindow):
         elif self.player.playbackState() == QMediaPlayer.PlayingState:
             self.player.pause()
         else:
-            self.player.play()
+            self.resume_current()
+
+    def resume_current(self):
+        self.track_ended = False
+        self.player.play()
+
+    def finish_if_playing(self, status):
+        # The player can still hold a completed request while it is being rated.
+        row = self.store.get(self.current) if self.current else None
+        if row and row['status'] == 'Играет':
+            self.store.finish(self.current, status)
 
     def media_status(self, status):
-        if status == QMediaPlayer.EndOfMedia and self.current:
-            row = self.store.get(self.current)
-            if row and row['source']=='Альбом':
-                tracks=self.store.album_tracks(row['album_id'])
-                current_index = getattr(self, 'album_track_index', 0)
-                if 0 <= current_index < len(tracks):
-                    self.store.mark_album_track_listened(tracks[current_index]['id'])
-                index = current_index + 1
-                if index<len(tracks):
-                    self.play_album_at(row['album_id'],index)
-                    return
-            self.twitch_completions.listened(row, self.client)
-            self.flush_twitch_completions()
-            self.finish_current('Прослушано',advance=False)
-
-    def finish_current(self, status,advance=True):
-        if self.current:
-            self.store.finish(self.current, status)
-        self.clear_current()
-        if advance:self.next_track()
-        else:self.now_viewer.setText('Воспроизведение остановлено. Следующий трек — вручную.')
+        if status != QMediaPlayer.EndOfMedia or not self.current or self.track_ended:
+            return
+        self.track_ended = True
+        self.waiting_paid = False
+        self.player.pause()
+        self.player.setPosition(0)
+        row = self.store.get(self.current)
+        if row and row['source'] == 'Альбом':
+            tracks = self.store.album_tracks(row['album_id'])
+            index = self.album_track_index
+            if 0 <= index < len(tracks):
+                self.store.mark_album_track_listened(tracks[index]['id'])
+            if index + 1 < len(tracks):
+                self.refresh()
+                return
+        self.twitch_completions.listened(row, self.client)
+        self.flush_twitch_completions()
+        self.store.finish(self.current, 'Прослушано')
         self.refresh()
 
     def clear_current(self):
         self.current = None
+        self.track_ended = False
         self.waiting_paid = False
         self.album_track_id = None
         self.lyrics_generation += 1
@@ -2634,19 +2642,24 @@ class Main(QMainWindow):
 
     def skip_current(self):
         if self.current:
-            self.finish_current('Пропущено')
-        else:
-            self.next_track()
+            row = self.store.get(self.current)
+            if self.track_ended and row and row['source'] == 'Альбом' and row['status'] == 'Играет':
+                self.play_album_at(row['album_id'], self.album_track_index + 1)
+                return
+            self.finish_if_playing('Пропущено')
+            self.clear_current()
+            self.refresh()
+        self.next_track()
 
     def skip_selected(self):
         row = self.queue_selected()
         if not row:
             return
         if row['id'] == self.current:
-            self.skip_current()
-        else:
+            self.player.pause()
+        if row['status'] != 'Ждёт оценки':
             self.store.finish(row['id'], 'Пропущено')
-            self.refresh()
+        self.refresh()
 
     def previous(self):
         current = self.store.get(self.current) if self.current else None

@@ -295,6 +295,7 @@ class WebBridge(QObject):
                 'playing': main.player.playbackState() == QMediaPlayer.PlayingState,
                 'preparing': bool(main.playback.preparing),
                 'restored': main.playback.restored,
+                'ended': main.track_ended,
                 'preparationError': main.playback.error,
                 'position': main.player.position(), 'duration': main.player.duration(),
                 'transportRevision': self.transport_revision,

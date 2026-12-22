@@ -143,7 +143,7 @@ export function Player({ state, action, showLyrics, spectrum, accent }) {
       </div>
       <SpectrumMeter spectrum={spectrum} tint={accent} />
     </div>
-    <Timeline key={now?.id || 'idle'} player={player} action={action} />
+    <Timeline key={(now?.id || 'idle') + (player.ended ? '-ended' : '')} player={player} action={action} />
     <div className="transport">
       <div className="transport-buttons">
         <IconButton icon={SkipBack} label="Предыдущий трек" disabled={player.preparing || !now && !ready}
@@ -152,7 +152,7 @@ export function Player({ state, action, showLyrics, spectrum, accent }) {
           label={player.preparing ? 'Отменить подготовку' : playing ? 'Пауза' : 'Воспроизвести'}
           kind="primary" className="play-button" disabled={!player.preparing && !currentId && !ready && !state.selected?.playable}
           onClick={() => action('toggle')} />
-        <IconButton icon={SkipForward} label="Пропустить и перейти дальше" disabled={player.preparing || !now && !ready}
+        <IconButton icon={SkipForward} label={player.ended ? 'Следующий трек' : 'Пропустить и перейти дальше'} disabled={player.preparing || !now && !ready}
           onClick={() => action('next')} />
       </div>
     </div>
