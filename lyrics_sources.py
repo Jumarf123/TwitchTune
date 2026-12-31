@@ -138,14 +138,39 @@ class GeniusVerificationRequired(LyricsError):
     """The HTTP reader cannot confirm the page. Offer the interactive browser."""
 
 
+class GeniusBusy(GeniusVerificationRequired):
+    """Allow manual navigation, but do not assume there is a CAPTCHA."""
+
+
 class GeniusProvider:
-    def __init__(self):self.blocked_until=0
-    def fetch(self,url,params=None,cancelled=lambda:False):
+    def __init__(self):
+        self.blocked_until = 0
+        self.challenge = False
+
+    browser_fetch = None
+
+    def fetch(self, url, params=None, cancelled=lambda:False):
+        try:
+            return self._http(url, params, cancelled)
+        except GeniusBusy:
+            raise
+        except GeniusVerificationRequired:
+            if self.browser_fetch and not cancelled():
+                body = self.browser_fetch('Genius', url, params, cancelled)
+                if body is not None:
+                    return body
+            raise
+
+    def _http(self, url, params, cancelled):
         if time.monotonic()<self.blocked_until:
-            raise GeniusVerificationRequired('Genius временно недоступен.')
+            if self.challenge:
+                raise GeniusVerificationRequired('Genius ограничил доступ к странице.')
+            raise LyricsError('Genius временно недоступен.')
         deadline=time.monotonic()+15
         try:
             with requests.get(url,params=params,stream=True,timeout=(3,7),headers={'User-Agent':'TwitchTune/0.9 lyrics reader','Accept':'application/json,text/html'}) as response:
+                if response.headers.get('cf-mitigated') == 'challenge':
+                    raise GeniusVerificationRequired('Genius запрашивает проверку.')
                 if response.status_code in (429,503):
                     try:delay=float(response.headers.get('Retry-After','30'))
                     except (TypeError,ValueError):
@@ -156,9 +181,11 @@ class GeniusProvider:
                         except (TypeError,ValueError,OverflowError):delay=30
                     if not math.isfinite(delay):delay=30
                     delay=max(1,delay)
+                    self.challenge = False
                     self.blocked_until=time.monotonic()+delay
-                    raise GeniusVerificationRequired('Genius временно занят.')
+                    raise GeniusBusy('Genius временно занят.')
                 if response.status_code==403:
+                    self.challenge = True
                     self.blocked_until=time.monotonic()+60
                     raise GeniusVerificationRequired('Genius ограничил доступ к странице.')
                 if response.status_code == 404:
@@ -167,7 +194,7 @@ class GeniusProvider:
                 data=bytearray()
                 for chunk in response.iter_content(65536):
                     if cancelled():return ''
-                    if time.monotonic()>deadline:raise GeniusVerificationRequired('Genius не ответил вовремя.')
+                    if time.monotonic()>deadline:raise LyricsError('Genius не ответил вовремя.')
                     data.extend(chunk)
                     if len(data)>3_000_000:raise LyricsError('Слишком большой ответ Genius.')
                 body = data.decode('utf-8',errors='replace')
@@ -177,8 +204,36 @@ class GeniusProvider:
                     raise GeniusVerificationRequired('Genius запрашивает проверку.')
                 return body
         except requests.RequestException:
+            self.challenge = False
             self.blocked_until=max(self.blocked_until,time.monotonic()+15)
-            raise GeniusVerificationRequired('Не удалось связаться с Genius.') from None
+            raise LyricsError('Не удалось связаться с Genius.') from None
+    def search_excerpt(self, phrase, *, cancelled):
+        """Use lyric hits, not song-title similarity, for an unnamed upload."""
+        if cancelled() or len(set(phrase.split())) < 5:
+            return []
+        try:
+            data = json.loads(self.fetch('https://genius.com/api/search/lyric',
+                                         {'q': phrase, 'per_page': 3}, cancelled))['response']
+            hits = data.get('hits') or [hit for group in data.get('sections', [])
+                                       if group.get('type') == 'lyric' for hit in group.get('hits', [])]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return []
+        results = {}
+        for hit in hits[:3]:
+            if cancelled():
+                break
+            song = hit.get('result') or {}
+            url = genius_url(song.get('url'))
+            artist = (song.get('primary_artist') or {}).get('name')
+            title = song.get('title')
+            if not url or url in results or not artist or not title:
+                continue
+            record = self.page(url, artist, title, cancelled=cancelled, verify_artist=True)
+            if record:
+                record['duration'] = song.get('duration') or 0
+                results[url] = record
+        return list(results.values())
+
     def candidates(self,artist,title,*,cancelled=lambda:False):
         if cancelled():return []
         primary, featured = lyric_search_title(artist, title)
@@ -218,6 +273,11 @@ class GeniusProvider:
             if cancelled():return []
             parser=GeniusHTML()
             try:parser.feed(self.fetch(url,cancelled=cancelled))
+            except GeniusVerificationRequired as exc:
+                if results:
+                    return results
+                exc.url = url
+                raise
             except LyricsError:
                 if time.monotonic()<self.blocked_until:raise
                 continue

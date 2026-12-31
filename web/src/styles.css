@@ -491,11 +491,44 @@ button.artwork:is(:hover, :focus-visible) .artwork-zoom { opacity: 1; }
 }
 .lyrics-result pre, .event-log { margin: 9px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit; font-size: .9375rem; line-height: 1.65; }
 .lyrics-result pre { margin-top: 5px; }
+.lyrics-result .lirik-reader {
+  padding: .32em .45em .65em .12em;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  line-height: 1.53;
+  white-space: normal;
+}
+.lirik-section, .lirik-stanza, .lirik-line { display: block; }
+.lirik-section + .lirik-section { margin-top: 1.2em; }
+.lirik-stanza + .lirik-stanza { margin-top: .68em; }
+.lirik-line { padding-left: 1em; text-indent: -1em; white-space: pre-wrap; }
+.lirik-heading {
+  display: flex;
+  gap: .65em;
+  align-items: baseline;
+  color: var(--muted);
+  font-size: .9em;
+  line-height: 1.35;
+  margin-bottom: .48em;
+}
+.lirik-heading strong { color: var(--accent); font-weight: 650; }
+.lirik-heading::after { content: ''; flex: 1; align-self: center; height: 1px; background: var(--edge); }
 .event-log { font-family: Consolas, monospace; font-size: .83rem; max-height: 54vh; overflow: auto; }
 .toast {
-  position: fixed; left: 16px; bottom: 16px; z-index: 30; width: min(390px, calc(100% - 32px)); display: flex; gap: 9px;
+  position: fixed; left: 12px; bottom: 16px; z-index: 30; width: fit-content; max-width: min(390px, calc(100% - 24px));
+  display: flex; gap: 9px; text-align: left;
   align-items: center; padding: 8px 9px 8px 12px; background: var(--raised); border: 1px solid var(--edge); border-radius: 10px;
   box-shadow: 0 10px 36px #0008; color: var(--good); white-space: pre-line;
+}
+.toast > svg, .toast .icon-button { flex: none; }
+.toast .icon-button { width: 28px; min-width: 28px; height: 28px; min-height: 28px; }
+.lyrics-dialog > .toast {
+  position: absolute; inset: auto 0 12px; margin-inline: auto; max-height: min(35%, 140px); overflow: auto;
+  font-size: .875rem; padding: 6px 7px 6px 12px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .toast { animation: notice-in .15s ease-out, notice-out .15s ease-in 2.85s forwards; }
+  @keyframes notice-in { from { opacity: 0; transform: translateY(4px); } }
+  @keyframes notice-out { to { opacity: 0; } }
 }
 .toast span { color: var(--text); flex: 1; min-width: 0; overflow-wrap: anywhere; }.toast.error { color: var(--warn); }
 .loading { margin: 40px auto; max-width: 580px; }.offline { padding: 8px 20px; color: var(--warn); text-align: center; }
@@ -552,6 +585,9 @@ button.artwork:is(:hover, :focus-visible) .artwork-zoom { opacity: 1; }
 .source-error > div { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
 .track-state { display: grid; gap: 3px; justify-items: start; min-width: 0; }
 .track-status { overflow-wrap: anywhere; }
+.auto-state { color: var(--muted); font-size: .73rem; line-height: 1.15; overflow-wrap: anywhere; }
+.auto-state.ready { color: var(--good); }
+.auto-state.searching { color: var(--accent); }
 .heard-badge { font-size: .75rem; color: var(--good); overflow-wrap: anywhere; }
 .volume { flex: 0 0 105px; }
 

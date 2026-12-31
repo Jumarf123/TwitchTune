@@ -25,6 +25,66 @@ SOUNDCLOUD_TITLE = 'почти рассвет + animegirl88 + athysue'
 
 
 class LyricsExpansionTests(unittest.TestCase):
+    def test_normal_search_prompts_once_for_challenge_even_on_song_page(self):
+        for status, body, site, expected in [
+            (403, '', 'Genius', True), (200, '<title>Just a moment</title>', 'Genius', True),
+            (503, '', 'Genius', False), (429, '', 'Genius', False), (403, '', 'ReRuRa', True),
+        ]:
+            with self.subTest(status=status, site=site):
+                resolver = LyricsResolver(Mock(search=Mock(return_value=[])))
+                self.addCleanup(resolver.pool.shutdown)
+                resolver.ovh.search = Mock(return_value=[])
+                if site == 'Genius':
+                    resolver.rerura.search = Mock(return_value=[])
+                    resolver.genius.candidates = Mock(return_value=[(2, {}, 'Song', 'Artist', GENIUS)])
+                else:
+                    resolver.genius.search = Mock(return_value=[])
+                reply = Mock(status_code=status, headers={}, iter_content=lambda _: [body.encode()])
+                def run(work, done, failed):
+                    try:
+                        result = work()
+                    except LyricsError as exc:
+                        failed(str(exc))
+                    else:
+                        done(result)
+                main = SimpleNamespace(closing=False, incoming=Mock(), lyrics_resolver=resolver, run_async=run)
+                bridge = SimpleNamespace(main=main, next_lyrics_revision=lambda: 1, publish=Mock(),
+                    verification=None, transcript_job={}, verify_lyrics=Mock(), remember_lyrics=Mock(),
+                    lyrics=dict(id=42, artist='Artist', title='Song', records=[]))
+                with patch('requests.get') as req:
+                    req.return_value.__enter__.return_value = reply
+                    WebBridge.search_lyrics(bridge, {'id':42}, 'Artist', 'Song', False)
+                self.assertEqual(bridge.verify_lyrics.call_count, int(expected))
+                if expected:
+                    data = bridge.verify_lyrics.call_args.args[1]
+                    self.assertEqual((data['artist'], data['source']), ('Artist', site))
+                    self.assertEqual(data['url'], GENIUS if site == 'Genius' else '')
+                    self.assertTrue(data['exact'])
+                    self.assertIn(site, bridge.lyrics['verificationSites'])
+                    self.assertFalse(bridge.lyrics['error'])
+                else:
+                    self.assertTrue(bridge.lyrics['error'])
+
+    def test_unnamed_import_uses_lyrics_search_and_ordered_words(self):
+        from web_bridge import generic_track_name, transcript_search_phrase, content_match
+        row = dict(title='1.mp3', path='tracks/0ac94caeb8594d6993c16ee05e79b174.mp3')
+        self.assertTrue(generic_track_name(row))
+        self.assertFalse(generic_track_name(dict(row, title='Настоящее название')))
+        phrase = transcript_search_phrase(dict(parts=[dict(text='Здесь живёт[[поёт]] один очень тихий кот')]))
+        self.assertEqual(phrase, 'здесь живёт один очень тихий кот')
+        self.assertFalse(content_match(dict(plainLyrics='кот тихий очень один живет здесь'), phrase))
+        resolver = LyricsResolver(Mock())
+        self.addCleanup(resolver.pool.shutdown)
+        provider = resolver.genius
+        payload = dict(response=dict(hits=[dict(result=dict(title='Song', primary_artist=dict(name='Artist'), url=GENIUS))]))
+        html = ('<meta property="og:title" content="Artist – Song Lyrics"><div data-lyrics-container="true">'
+                'Здесь живет один очень тихий кот</div><footer>Реклама</footer>')
+        with patch.object(provider, 'fetch', side_effect=[json.dumps(payload), html]) as fetch:
+            matches = provider.search_excerpt(phrase, cancelled=lambda:False)
+        self.assertTrue(fetch.call_args_list[0].args[0].endswith('/search/lyric'))
+        self.assertTrue(content_match(matches[0], phrase))
+        self.assertNotIn('Реклама', matches[0]['plainLyrics'])
+
     def test_ai_opens_genius_interactively_only_when_http_confirmation_is_blocked(self):
         for status, body, link in [
                 (403, '', GENIUS), (429, '', GENIUS), (503, '', GENIUS),
@@ -42,8 +102,10 @@ class LyricsExpansionTests(unittest.TestCase):
                     lyrics={'id': 42, 'artist': 'Test Artist', 'title': 'Test Song'},
                     verify_lyrics=Mock(), remember_lyrics=Mock())
                 bridge.load_ai_lyrics = MethodType(WebBridge.load_ai_lyrics, bridge)
-                with patch('web_bridge.get_gemini_key', return_value='key'), \
-                        patch('lyrics_gemini.find_lyrics_links', return_value=[lyric_link(link)] if link else []), \
+                def web_search(*args, candidates, **kwargs):
+                    if link:
+                        candidates.append(lyric_link(link))
+                with patch('web_bridge.web_candidate', side_effect=web_search), \
                         patch('lyrics_resolver.get_index_key', return_value=''), \
                         patch('lyrics_sources.requests.get', return_value=response):
                     WebBridge.search_ai_lyrics(bridge, {'id': 42}, {})
@@ -230,9 +292,9 @@ class LyricsExpansionTests(unittest.TestCase):
 
         for links in ([one], [one, two]):
             bridge = SimpleNamespace(lyrics={'id': 'track', 'artist': 'Artist', 'title': 'Song', 'ai': {}},
-                main=SimpleNamespace(closing=False, run_async=synchronous), next_lyrics_revision=lambda: 1,
+                main=SimpleNamespace(closing=False, run_async=synchronous, lyrics_resolver=Mock()), next_lyrics_revision=lambda: 1,
                 publish=Mock(), load_ai_lyrics=Mock(), remember_lyrics=Mock())
-            with patch('web_bridge.get_gemini_key', return_value='x'*32), \
+            with patch('web_bridge.web_candidate', return_value=None), \
                     patch('web_bridge.search_lyrics_links', return_value=(links, '')):
                 WebBridge.search_ai_lyrics(bridge, row, {})
             self.assertEqual(bridge.lyrics['ai']['choices'], links)

@@ -1,10 +1,13 @@
 """Connect the React interface to the existing BREDIKTUNE runtime."""
 from collections import OrderedDict
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 import json
 import logging
+import re
 import sqlite3
+import threading
 import time
 
 from PySide6.QtCore import QObject, QTimer, Qt, QUrl, Signal, Slot
@@ -16,12 +19,16 @@ from core import save_config
 from audio_visualizer import BANDS
 from browser_session import SESSION_BROWSERS
 from recording_identity import mp3_recording_hash, recording_keys
-from lyrics import LyricsError, exact_match, lyric_search_title, plain_text, song_query
+from lyrics import LyricsError, exact_match, lyric_search_title, normalized, plain_text, song_query
+from codex_client import Codex, CodexError, EFFORTS
+from lyrics_sources import GeniusVerificationRequired
+from lyrics_transcript import empty_transcript, stamp, transcribe
+from lyrics_auto import auto_lookup, web_candidate, generic_track_name, transcript_search_phrase, content_match, cached_match
 from lyrics_gemini import MODELS, get_gemini_key, lyric_link, save_gemini_key, search_lyrics_links
 from lyrics_index import PROVIDERS, get_index_key, indexed_links, save_index_key
 from lyrics_rerura import ROOT as RERURA_URL, ReruraVerificationRequired
 from media import recover_soundcloud_artist, soundcloud_lyrics
-from soundcloud_text import lyrics_record
+from lyrics_background import BackgroundLyrics, saved_reader
 from ratings import checked_maximum, BEAT_CRITERIA, CRITERIA, beat_details, details
 from source_metadata import yandex_reference
 from yandex_direct import check_session
@@ -115,6 +122,15 @@ class WebMain(Main):
         self.volume_save.setSingleShot(True)
         self.volume_save.setInterval(200)
         self.volume_save.timeout.connect(self.save_volume)
+
+    def start_lyrics_lookup(self, row):
+        # Auto is scheduled by the queue, not by the playback transport.
+        self.lyrics_generation += 1
+        self.lyrics_candidates = None
+        self.description_button.setVisible(row.get('source') == 'SoundCloud')
+        self.lyrics_button.setText('Текст песни')
+        self.lyrics_button.setToolTip('Открыть текст песни')
+        self.lyrics_button.setEnabled(True)
 
     def set_volume(self, value):
         if not hasattr(self, 'volume_save'):
@@ -212,10 +228,18 @@ class WebBridge(QObject):
         main.audio.mutedChanged.connect(self.publish_spectrum)
         self.feedback = None
         self.lyrics = None
+        self.codex = Codex(APP)
+        self.transcript_job = {}
+        self.transcript_stop = threading.Event()
+        application.aboutToQuit.connect(self.codex.close)
         self.lyrics_revision = 0
+        self.background = BackgroundLyrics(main, APP, lyrics_view, self.background_finished)
         self.verification = None
-        self.genius_browser_profile = None
-        self.rerura_browser_profile = None
+        from web_verification import LyricsBrowser
+        self.lyrics_browser = LyricsBrowser(APP / 'runtime', self)
+        main.lyrics_resolver.genius.browser_fetch = self.lyrics_browser.fetch
+        main.lyrics_resolver.rerura.browser_fetch = self.lyrics_browser.fetch
+        self.prompted_sites = set()
         self.gemini_configured = bool(get_gemini_key())
         self.index_configured = {provider: bool(get_index_key(provider)) for provider in PROVIDERS}
         application.aboutToQuit.connect(self.close_verification)
@@ -227,11 +251,30 @@ class WebBridge(QObject):
         self.transport_revision = 0
         self.timer = QTimer(self)
         self.timer.setInterval(400)
+        self.timer.timeout.connect(self.background_tick)
         self.timer.timeout.connect(self.publish)
         self.timer.start()
         main.playback.restore()
+        self.background_tick()
         self.publish()
         QTimer.singleShot(0, self.backfill_recordings)
+
+    def background_tick(self):
+        if not self.main.closing:
+            self.background.pump(self.lyrics and self.lyrics['id'])
+
+    def background_finished(self, row):
+        if self.lyrics and self.lyrics['id'] == row['id']:
+            self.open_lyrics(row)
+        self.publish()
+
+    def visible_transcript_job(self):
+        if self.lyrics:
+            ident = self.lyrics['id']
+            background = self.background.visible_job(ident)
+            if background:
+                return background
+        return self.transcript_job
 
     def backfill_recordings(self):
         if not self.main.closing:
@@ -326,10 +369,13 @@ class WebBridge(QObject):
                             'motion': motion if motion in ('soft', 'static', 'off') else 'soft',
                             'scene': scene if scene in SCENES else DEFAULT_SCENE,
                             'beat': prefs.get('beat', True) is not False,
+                            'autoLyrics': prefs.get('autoLyrics', True) is not False,
                             **{key: prefs.get(key) is True for key in OPT_IN}},
             'drafts': dict(main.playback.drafts),
             'criteria': {'track': CRITERIA, 'beat': BEAT_CRITERIA},
-            'feedback': self.feedback, 'lyrics': self.lyrics,
+            'feedback': self.feedback, 'lyrics': ({k: v for k, v in self.lyrics.items() if k not in ('audioStamp', 'autoAudio', 'checkedCredits')} if self.lyrics else None),
+            'transcriptJob': self.visible_transcript_job(),
+            'autoLyrics': dict(self.background.states),
             'reviewPage': 'history' if main.tabs.currentIndex() == 2 else 'queue',
             'closing': main.closing,
         }
@@ -486,6 +532,8 @@ class WebBridge(QObject):
             main.rewards.setCurrentIndex(index)
             main.choose_reward(index)
         elif action == 'seek' and main.current:
+            if data.get('trackId') and main.playing_track_id() != data['trackId']:
+                return
             self.transport_revision += 1
             position = max(0, min(main.player.duration(), int(data['position'])))
             main.player.setPosition(position)
@@ -612,7 +660,7 @@ class WebBridge(QObject):
                 index = picker.findData(data['browser'])
                 if index >= 0:
                     picker.setCurrentIndex(index)
-        for key in ('beat', *OPT_IN):
+        for key in ('beat', 'autoLyrics', *OPT_IN):
             if key in data:
                 if type(data[key]) is not bool:
                     raise ValueError('Значение настройки недоступно.')
@@ -620,6 +668,8 @@ class WebBridge(QObject):
         self.main.cfg['web_preferences'] = current
         save_config(APP, self.main.cfg)
         self.main.playback.preferences_changed(previous)
+        if 'autoLyrics' in data:
+            self.background_tick()
 
     def change_vip(self, data):
         store = self.main.store
@@ -663,6 +713,24 @@ class WebBridge(QObject):
         row = self.main.store.get(ident) if isinstance(ident, str) else None
         if not row:
             raise ValueError('Запись не найдена.')
+        background = getattr(self, 'background', None)
+        if background and action in ('lyrics-search', 'lyrics-save', 'lyrics-select', 'lyrics-ai',
+                                     'lyrics-verify', 'lyrics-ai-open', 'lyrics-transcribe',
+                                     'lyrics-transcribe-stop', 'lyrics-auto', 'lyrics-online-use'):
+            background.refresh()
+            if action == 'lyrics-auto' and background.states.get(ident) in ('queued', 'searching'):
+                background.pump(ident)
+                return
+            failure = background.failures.get(ident)
+            if failure and action == 'lyrics-transcribe' and not self.transcript_job.get('busy'):
+                self.transcript_job = dict(id=ident, action=failure.get('action'))
+            background.stop(ident)
+        if (getattr(self, 'transcript_job', {}).get('auto') and self.transcript_job.get('busy')
+                and action in ('lyrics-close', 'lyrics-open', 'lyrics-search', 'lyrics-save', 'lyrics-select',
+                               'lyrics-ai', 'lyrics-verify', 'lyrics-transcribe-stop')
+                and (action == 'lyrics-open' or self.transcript_job['id'] == ident)):
+            self.transcript_stop.set()
+            self.transcript_job = {}
         if action == 'lyrics-close':
             if self.lyrics and self.lyrics['id'] == ident:
                 reading = data.get('reading')
@@ -677,6 +745,16 @@ class WebBridge(QObject):
                 self.remember_lyrics()
                 self.lyrics = None
                 self.close_verification()
+        elif action == 'lyrics-auto':
+            self.start_auto(row)
+        elif action == 'lyrics-online-use':
+            self.use_online_lyrics(row)
+        elif action == 'lyrics-transcribe':
+            self.start_transcript(row, data.get('mode', 'start'), data.get('operation'), data.get('start'),
+                                  'medium')
+        elif action == 'lyrics-transcribe-stop':
+            if self.transcript_job.get('id') == ident:
+                self.transcript_stop.set()
         elif action == 'lyrics-select':
             key = data.get('key')
             if (self.lyrics and self.lyrics['id'] == ident
@@ -698,11 +776,12 @@ class WebBridge(QObject):
             self.remember_lyrics()
         elif action == 'lyrics-open':
             self.open_lyrics(row)
+            if background:
+                background.pump(ident)
         elif action == 'lyrics-search':
             if not self.lyrics or self.lyrics['id'] != ident:
                 self.open_lyrics(row)
-            self.search_lyrics(row, str(data.get('artist', ''))[:300],
-                               str(data.get('title', ''))[:300], force=True)
+            self.search_ai_lyrics(row, data)
         elif action == 'lyrics-verify':
             self.open_lyrics_site(row, data)
         elif action == 'lyrics-ai':
@@ -716,9 +795,281 @@ class WebBridge(QObject):
         else:
             raise ValueError('Действие недоступно.')
 
+    def start_auto(self, row):
+        ident = row['id']
+        if not self.lyrics or self.lyrics['id'] != ident or self.transcript_job.get('busy'):
+            return
+        self.close_verification()
+        self.transcript_stop.set()
+        stop = self.transcript_stop = threading.Event()
+        revision = self.next_lyrics_revision()
+        self.lyrics = dict(self.lyrics, generation=revision, loading=False, error='', ai=None,
+                           siteSearch='', siteRequest=None, verificationSites={},
+                           records=[r for r in self.lyrics['records'] if not r.get('needsVerification')])
+        audio = stamp(row)
+        self.transcript_job = dict(id=ident, auto=True, busy=True, message='Auto · Проверяем Genius и ReRuRa…')
+
+        def active():
+            return (self.transcript_stop is stop and not stop.is_set() and not self.main.closing
+                    and self.transcript_job.get('busy') and self.lyrics and self.lyrics['id'] == ident
+                    and self.lyrics['generation'] == revision)
+
+        def preview(data):
+            if active():
+                self.transcript_job = dict(self.transcript_job, message='Auto · ' + data[0],
+                                           preview=data[1] or self.transcript_job.get('preview'))
+
+        def progress(message, parts):
+            self.main.incoming.emit('callback', (preview, (message, parts)))
+
+        def finish(outcome):
+            if not active():
+                return
+            current = self.main.store.get(ident)
+            self.transcript_job = dict(id=ident, auto=True, completed=revision)
+            if (not current or (audio and stamp(current) != audio) or current.get('url') != row.get('url')
+                    or (song_query(row)[0] and song_query(current) != song_query(row))):
+                self.transcript_job.update(error='Запись изменилась. Запусти Auto ещё раз.')
+            elif 'record' in outcome:
+                record = outcome['record']
+                artist, title = song_query(row)
+                self.use_lyrics(row, record, record.get('artistName') or artist, record.get('trackName') or title)
+                self.transcript_job['online'] = dict(used=self.lyrics['preferred'], searching=False)
+                self.notify('Текст найден · ' + record.get('source', 'LRCLIB'))
+            elif 'result' in outcome:
+                result = outcome['result']
+                prior = self.lyrics.get('transcript')
+                if prior and self.lyrics.get('audioStamp') == audio:
+                    result['previous'] = {k:v for k,v in prior.items() if k != 'previous'}
+                self.lyrics = dict(self.lyrics, transcript=result, audioStamp=audio)
+                self.remember_lyrics()
+            else:
+                self.lyrics['verificationSites'] = outcome.get('sites', {})
+                self.transcript_job.update(error=outcome['error'], action=outcome.get('action'))
+            self.publish()
+
+        candidate = cached_match(row, self.lyrics['records'])
+        if candidate:
+            finish(dict(record=candidate))
+            return
+        prior_text = self.lyrics.get('transcript')
+        phrase = transcript_search_phrase(prior_text)
+        def work():
+            return auto_lookup(APP, self.main.lyrics_resolver, self.main.store, row, audio, progress,
+                               lambda: stop.is_set() or self.main.closing, saved_phrase=phrase, saved_transcript=prior_text)
+        self.main.run_async(work, finish, lambda _: finish(dict(error='Поиск прервался. Повтори попытку.')))
+
+    def start_transcript(self, row, mode, operation, selected, effort):
+        ident = row['id']
+        if not self.lyrics or self.lyrics['id'] != ident or self.transcript_job.get('busy'):
+            return
+        if operation not in (None, 'improve', 'undo'):
+            raise ValueError('Неизвестное действие с текстом.')
+        if effort not in EFFORTS:
+            raise ValueError('Неизвестный режим Codex.')
+        if mode != 'start' and (mode not in ('login', 'install', 'update')
+                or self.transcript_job.get('id') != ident or self.transcript_job.get('action') != mode):
+            raise ValueError('Открой ИИ-текст ещё раз.')
+        source = stamp(row)
+        if not source:
+            self.transcript_job = dict(id=ident, error='Сначала загрузи трек в очередь.')
+            return
+        saved = self.lyrics.get('transcript') if operation in ('improve', 'undo') else None
+        if operation in ('improve', 'undo') and (not saved or self.lyrics.get('audioStamp') != source):
+            self.transcript_job = dict(id=ident, error='Трек изменился. Открой текст заново.')
+            return
+        self.transcript_stop.set()
+        stop = self.transcript_stop = threading.Event()
+        by_content = generic_track_name(row) or not song_query(row)[0]
+        deadline = time.monotonic() + 55
+
+        web_found = threading.Event()
+        by_words = False
+        active_searches = 0
+
+        def expired():
+            return stop.is_set() or self.main.closing or time.monotonic() >= deadline
+
+        def search_stopped():
+            return web_found.is_set() or expired()
+
+        def native_work(phrase):
+            resolver = self.main.lyrics_resolver
+            artist, title = song_query(row)
+            duration = row.get('duration') or 0
+            if phrase:
+                try:
+                    records = resolver.genius.search_excerpt(phrase, cancelled=search_stopped)
+                except GeniusVerificationRequired:
+                    return None
+                matches = [r for r in records if content_match(r, phrase)
+                           and (not duration or not r.get('duration') or abs(r['duration']-duration) <= 5)]
+                if len(matches) == 1 and not expired():
+                    match = matches[0]
+                    return lyrics_view(row, matches, match['artistName'], match['trackName'])[0]
+                return None
+            queries = [(artist, title)]
+            if not row.get('artist') and artist:
+                queries.append((title, artist))
+            for performer, name in queries:
+                if search_stopped():
+                    break
+                try:
+                    records = resolver.search_sources(performer, name, duration, row=row,
+                        cancelled=search_stopped)
+                except LyricsError:
+                    continue
+                for record in records:
+                    if (not expired() and plain_text(record) and not record.get('descriptionFallback')
+                            and exact_match(record, performer, name, duration)):
+                        return lyrics_view(row, [record], performer, name)[0]
+            return None
+
+        def online_work(phrase):
+            artist, title = song_query(row)
+            def web():
+                result = web_candidate(APP, self.main.lyrics_resolver, artist, title, search_stopped,
+                                       row=row, phrase=phrase)
+                if result and not search_stopped():
+                    return lyrics_view(row, [result], artist, title)[0]
+            pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='transcript-search')
+            try:
+                pending = {pool.submit(native_work, phrase), pool.submit(web)}
+                while pending and not search_stopped():
+                    done, pending = wait(pending, timeout=.1, return_when=FIRST_COMPLETED)
+                    for task in done:
+                        if not task.exception() and (found := task.result()):
+                            web_found.set()
+                            return found
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
+
+        def online_done(found):
+            nonlocal active_searches
+            active_searches -= 1
+            if not found and active_searches > 0 and not expired():
+                return
+            if (self.transcript_stop is not stop or stop.is_set() or self.main.closing
+                    or self.transcript_job.get('id') != ident
+                    or not (self.transcript_job.get('online') or {}).get('searching')):
+                return
+            if expired():
+                self.transcript_job = dict(self.transcript_job, online=dict(searching=False))
+                return
+            current = self.main.store.get(ident)
+            if not current or stamp(current) != source or expired():
+                found = None
+            online = dict(searching=False, stamp=source[1:])
+            if found:
+                online['found'] = found
+            self.transcript_job = dict(self.transcript_job, online=online)
+            if found and self.transcript_job.get('action') in ('refusal', 'empty') and not saved:
+                if self.lyrics and self.lyrics['id'] == ident:
+                    self.use_online_lyrics(row)
+            self.publish()
+
+        def begin_online(phrase=''):
+            nonlocal active_searches, by_words
+            if search_stopped() or (phrase and by_words):
+                return
+            by_words = by_words or bool(phrase)
+            active_searches += 1
+            self.transcript_job = dict(self.transcript_job, online=dict(searching=True))
+            QTimer.singleShot(max(1, int((deadline-time.monotonic()) * 1000)), lambda: online_done(None))
+            self.main.run_async(lambda: online_work(phrase), online_done, lambda _: online_done(None))
+
+        def show_progress(data):
+            if self.transcript_stop is not stop or stop.is_set() or not self.transcript_job.get('busy'):
+                return
+            message, preview = data
+            self.transcript_job = dict(self.transcript_job, message=message, preview=preview)
+            if not by_words and not saved and not search_stopped():
+                phrase = transcript_search_phrase(dict(parts=preview or []))
+                if phrase:
+                    begin_online(phrase)
+
+        def progress(message, preview=None):
+            self.main.incoming.emit('callback', (show_progress, (message, preview)))
+
+        def work():
+            try:
+                self.codex.effort = effort
+                result = transcribe(self.codex, source[0], progress, lambda: stop.is_set() or self.main.closing,
+                                     mode, saved, selected)
+                return dict(result=dict(result, effort=effort))
+            except CodexError as exc:
+                return dict(error=str(exc), action=exc.action, operation=operation, start=selected)
+            except Exception:
+                return dict(error='Не удалось запустить распознавание. Проверь Codex и аудиофайл.')
+
+        def finish(outcome):
+            if self.transcript_stop is not stop:
+                return
+            online = self.transcript_job.get('online') if self.transcript_job.get('id') == ident else None
+            self.transcript_job = dict(id=ident)
+            if stop.is_set() or self.main.closing:
+                return
+            if online:
+                self.transcript_job['online'] = online
+            current = self.main.store.get(ident)
+            if not current or stamp(current) != source:
+                self.transcript_job = dict(id=ident, error='Трек изменился. Запусти распознавание заново.')
+            elif 'result' in outcome:
+                state = self.main.store.read_lyrics_reader(ident)
+                if (operation is None and state.get('transcript') and state.get('audioStamp') == source
+                        and not empty_transcript(state['transcript'].get('parts', []))):
+                    outcome['result']['previous'] = {k:v for k,v in state['transcript'].items() if k != 'previous'}
+                state.update(transcript=outcome['result'], audioStamp=source)
+                if self.lyrics and self.lyrics['id'] == ident:
+                    self.lyrics = dict(self.lyrics, transcript=state['transcript'], audioStamp=source)
+                try:
+                    self.main.store.save_lyrics_reader(ident, state)
+                except (OSError, sqlite3.Error):
+                    self.transcript_job = dict(id=ident, error='Не удалось сохранить текст на диск.')
+                if not by_words and not saved and not search_stopped():
+                    phrase = transcript_search_phrase(outcome['result'])
+                    if phrase:
+                        begin_online(phrase)
+            else:
+                self.transcript_job.update(outcome)
+                if (outcome.get('action') in ('refusal', 'empty') and not saved
+                        and (online or {}).get('found') and not online.get('used')
+                        and self.lyrics and self.lyrics['id'] == ident):
+                    self.use_online_lyrics(row)
+            self.publish()
+
+        if operation == 'undo':
+            if saved.get('previous'):
+                finish(dict(result=saved['previous']))
+            return
+        self.transcript_job = dict(id=ident, busy=True, message='Подключаем Codex…')
+        if not by_content and not saved:
+            begin_online()
+        self.main.run_async(work, finish, lambda _: finish(dict(error='Распознавание прервалось.')))
+
+    def _apply_transcript_online(self, row, record):
+        if not record or not record.get('plainLyrics'):
+            return False
+        if not self.lyrics or self.lyrics['id'] != row['id']:
+            self.open_lyrics(row)
+        records = merge_lyrics([record], self.lyrics.get('records', []))
+        self.lyrics = dict(self.lyrics, records=records, preferred=record['key'], error='', verificationSites={})
+        self.remember_lyrics()
+        return True
+
+    def use_online_lyrics(self, row):
+        online = self.transcript_job.get('online') if self.transcript_job.get('id') == row['id'] else None
+        record = online.get('found') if online else None
+        if not record or not record.get('plainLyrics') or (stamp(row) or [])[1:] != online.get('stamp'):
+            raise ValueError('Точный текст ещё не найден.')
+        self._apply_transcript_online(row, record)
+        self.transcript_job = dict(self.transcript_job, online={'searching': False, 'used': record['key']})
+        self.notify('Найденный текст добавлен')
+        self.publish()
+
     def open_lyrics(self, row):
         track_artist, track_title = song_query(row)
-        saved = self.main.store.read_lyrics_reader(row['id'])
+        saved = saved_reader(self.main.store, row)
         artist, title = track_artist, track_title
         saved_title = saved.get('title', '')
         if saved_title and not saved_title.startswith(('http://', 'https://')):
@@ -726,9 +1077,8 @@ class WebBridge(QObject):
         local = [dict(artistName=track_artist, trackName=track_title, plainLyrics=row[field], source=source)
                  for field, source in (('manual_lyrics', 'Вручную'), ('submitted_lyrics', 'От зрителя'))
                  if row.get(field)]
-        if row.get('description_lyrics'):
-            local.append(lyrics_record(row))
-        cached = [dict(record, cachedCopy=not record.get('needsVerification')) for record in saved.get('records', [])]
+        cached = [dict(record, cachedCopy=True) for record in saved.get('records', [])
+                  if not record.get('needsVerification')]
         playing = []
         if row['id'] == self.main.playing_track_id():
             playing = [record for record in self.main.lyrics_candidates or []
@@ -747,15 +1097,26 @@ class WebBridge(QObject):
                        'ai': dict(ai, id=generation, loading=False, error='') if ai else None,
                        'preferred': preferred if any(record['key'] == preferred for record in records) else '',
                        'reading': saved.get('reading', {})}
-        if not (cached or ai or row.get('manual_lyrics')) and row.get('submitted_lyrics') != '' and title:
-            self.search_lyrics(row, artist, title, force=False)
+        if (saved.get('transcript') and saved.get('audioStamp') == stamp(row)
+                and not empty_transcript(saved['transcript'].get('parts', []))):
+            self.lyrics.update(transcript=saved['transcript'], audioStamp=saved['audioStamp'])
+        if saved.get('checkedCredits'):
+            self.lyrics['checkedCredits'] = True
+        if saved.get('autoAudio'):
+            self.lyrics['autoAudio'] = saved['autoAudio']
+        background = getattr(self, 'background', None)
+        if background:
+            failure = background.failures.get(row['id'], {})
+            self.lyrics['verificationSites'] = failure.get('sites', {})
 
     def remember_lyrics(self):
         view = self.lyrics
-        state = {field: view[field] for field in ('artist', 'title', 'preferred', 'reading') if field in view}
-        state['records'] = [record for record in view['records'] if record['source'] not in ('Вручную', 'От зрителя')]
+        state = {field: view[field] for field in ('artist', 'title', 'preferred', 'reading', 'transcript', 'audioStamp', 'autoAudio', 'checkedCredits')
+                 if field in view}
+        state['records'] = [record for record in view['records'] if not record.get('needsVerification')
+                            and record['source'] not in ('Вручную', 'От зрителя')]
         ai = view.get('ai')
-        if ai and ai.get('choices'):
+        if ai and ai.get('choices') and not any(c.get('needsVerification') for c in ai['choices']):
             state['ai'] = {field: ai[field] for field in ('artist', 'title', 'choices', 'notice', 'verified') if field in ai}
         try:
             self.main.store.save_lyrics_reader(view['id'], state)
@@ -771,7 +1132,12 @@ class WebBridge(QObject):
             raise ValueError('Укажи название песни.')
         generation = self.next_lyrics_revision()
         same_query = (self.lyrics['artist'], self.lyrics['title']) == (artist, title)
-        self.lyrics = dict(self.lyrics, artist=artist, title=title, loading=True, generation=generation, error='')
+        self.lyrics = dict(self.lyrics, artist=artist, title=title, loading=True, generation=generation, error='',
+                           records=self.lyrics['records'] if same_query else [r for r in self.lyrics['records']
+                               if r['source'] in ('Вручную', 'От зрителя')])
+        blocked = {}
+        performer = artist
+        self.lyrics['verificationSites'] = {}
 
         def active():
             return self.lyrics and self.lyrics['id'] == row['id'] and self.lyrics['generation'] == generation and not self.main.closing
@@ -783,13 +1149,28 @@ class WebBridge(QObject):
                           or record['key'] == self.lyrics.get('preferred')]
                 if records:
                     current = merge_lyrics(pinned, records, current if same_query else [])
-                self.lyrics = dict(self.lyrics, loading=not complete, error=error,
-                                   records=current)
+                sites = {}
+                if complete and not any(r.get('plainLyrics') and r.get('recommended') or r.get('instrumental')
+                                        for r in current):
+                    sites = dict(blocked)
+                    for record in current:
+                        if record.get('needsVerification'):
+                            sites[record['source']] = record.get('sourceUrl', '')
+                self.lyrics = dict(self.lyrics, loading=not complete, error='' if sites else error,
+                                   records=current, verificationSites=sites)
                 if records or complete:
                     self.remember_lyrics()
                 self.publish()
+                if (sites and not getattr(self, 'prompted_sites', set()) and not self.verification
+                        and not self.lyrics.get('ai') and not self.lyrics.get('transcript')
+                        and not self.lyrics.get('siteSearch') and not self.transcript_job.get('busy')):
+                    site = 'Genius' if 'Genius' in sites else 'ReRuRa'
+                    self.prompted_sites = set(sites)
+                    self.verify_lyrics(row, dict(source=site, url=sites[site], artist=performer, title=title,
+                                                 needsVerification=True, exact=True))
 
         def lookup():
+            nonlocal performer
             cancelled = lambda: not active()
             soundcloud = row.get('source') == 'SoundCloud'
             performer = artist or (recover_soundcloud_artist(self.main.store, row, cancelled) if soundcloud else '')
@@ -800,7 +1181,8 @@ class WebBridge(QObject):
                     self.main.incoming.emit('callback', (lambda results: update(results, complete=False), data))
 
                 result = self.main.lyrics_resolver.search_sources(performer, title, row.get('duration', 0),
-                    row=row, force=force, cancelled=cancelled, progress=progress)
+                    row=row, force=force, cancelled=cancelled, progress=progress,
+                    on_blocked=blocked.setdefault)
             except LyricsError as exc:
                 error, result = exc, []
             if soundcloud and not any(plain_text(record) or record.get('instrumental') for record in result):
@@ -818,14 +1200,13 @@ class WebBridge(QObject):
             self.open_lyrics(row)
         if (self.lyrics.get('ai') or {}).get('loading'):
             return
-        key = get_gemini_key()
-        use_index = any(getattr(self, 'index_configured', {}).values())
-        if not key and not use_index:
-            raise ValueError('Подключи Gemini, Tavily или Serper в настройках BREDIKTUNE.')
+        deadline = time.monotonic() + 55
+        prior_text = self.lyrics.get('transcript')
+        phrase = transcript_search_phrase(prior_text)
         artist = str(data.get('artist', self.lyrics['artist']))[:300].strip()
         title = str(data.get('title', self.lyrics['title']))[:300].strip()
         generation = self.next_lyrics_revision()
-        self.lyrics = dict(self.lyrics, ai={'id': generation, 'artist': artist, 'title': title, 'model': MODELS[0],
+        self.lyrics = dict(self.lyrics, verificationSites={}, ai={'id': generation, 'artist': artist, 'title': title, 'model': 'Codex',
                                            'choices': [], 'loading': True, 'error': ''})
 
         def active():
@@ -845,20 +1226,31 @@ class WebBridge(QObject):
         def done(result=None, error=''):
             if not active():
                 return
+            if isinstance(result, dict) and result.get('plainLyrics'):
+                self.lyrics = dict(self.lyrics, ai=None)
+                self.use_lyrics(row, result, artist, title)
+                self.notify('Текст найден · ' + result['source'])
+                self.publish()
+                return
             selected, notice = result or ([], '')
-            manual = bool(blocked and not selected and not error)
+            manual = bool(blocked and not selected)
             if manual:
                 url = next((link for link in blocked if link), '')
                 selected = [{'source': 'Genius', 'url': url, 'needsVerification': True}]
             self.lyrics = dict(self.lyrics, ai=dict(self.lyrics['ai'], loading=False, choices=selected, verified=not manual,
-                notice=notice, error=error or ('' if selected else 'Прямые ссылки на эту песню не найдены.')))
+                notice=notice, error='' if selected else error or 'Прямые ссылки на эту песню не найдены.'))
             self.remember_lyrics()
             if len(selected) == 1:
                 self.load_ai_lyrics(row, selected[0])
             self.publish()
 
         def lookup():
-            cancelled = lambda: not active()
+            cancelled = lambda: not active() or time.monotonic() >= deadline
+            candidates = []
+            record = web_candidate(APP, self.main.lyrics_resolver, artist, title, cancelled,
+                                   row=row, phrase=phrase, status=using, candidates=candidates)
+            if record or cancelled():
+                return record
 
             def source_links():
                 if cancelled():
@@ -867,9 +1259,8 @@ class WebBridge(QObject):
                 return self.main.lyrics_resolver.search_page_links(artist, title, records, cancelled=cancelled,
                                                                   on_blocked=blocked.append)
 
-            return search_lyrics_links(key, artist, title, source_links, cancelled=cancelled, using=using,
-                                       indexed=(lambda: indexed_links(artist, title, cancelled=cancelled))
-                                       if use_index else None,
+            return search_lyrics_links('', artist, title, source_links, cancelled=cancelled, using=using,
+                                       indexed=(lambda: (candidates, [])) if candidates else None,
                                        confirm=lambda choices: self.main.lyrics_resolver.confirm_page_links(
                                            choices, artist, title, cancelled=cancelled, on_blocked=blocked.append))
 
@@ -911,8 +1302,10 @@ class WebBridge(QObject):
     def use_lyrics(self, row, record, artist, title):
         records = lyrics_view(row, [record], artist, title)
         if records:
-            self.lyrics = dict(self.lyrics, records=merge_lyrics(records, self.lyrics['records']),
-                               preferred=records[0]['key'], artist=artist, title=title, error='')
+            previous = [r for r in self.lyrics['records'] if not r.get('needsVerification')]
+            self.lyrics = dict(self.lyrics, records=merge_lyrics(records, previous),
+                               generation=self.next_lyrics_revision(), loading=False, siteSearch='', siteRequest=None,
+                               preferred=records[0]['key'], artist=artist, title=title, error='', verificationSites={})
             self.remember_lyrics()
 
     def close_verification(self):
@@ -923,7 +1316,7 @@ class WebBridge(QObject):
     def open_lyrics_site(self, row, data):
         if not self.lyrics or self.lyrics['id'] != row['id']:
             self.open_lyrics(row)
-        if lyric_link(data.get('url')) or not any(self.index_configured.values()):
+        if data.get('needsVerification') or lyric_link(data.get('url')) or not any(self.index_configured.values()):
             self.verify_lyrics(row, data)
             return
         source = 'ReRuRa' if data.get('source') == 'ReRuRa' else 'Genius'
@@ -956,9 +1349,7 @@ class WebBridge(QObject):
         self.main.run_async(lookup, done, lambda _: done(None))
 
     def verify_lyrics(self, row, data):
-        from web_verification import GeniusVerification, ReruraVerification, genius_profile, rerura_profile
-
-        self.close_verification()
+        from web_verification import GeniusVerification, ReruraVerification
         artist, title = song_query(row)
         artist, title = str(data.get('artist') or artist)[:300], str(data.get('title') or title)[:300]
         source = 'ReRuRa' if data.get('source') == 'ReRuRa' else 'Genius'
@@ -967,8 +1358,24 @@ class WebBridge(QObject):
         if not self.lyrics or self.lyrics['id'] != row['id']:
             self.open_lyrics(row)
 
+        key = (row['id'], source, artist, title, url)
+        if self.verification and self.verification.lookup_key == key and not self.verification.closed:
+            self.verification.showNormal()
+            self.verification.raise_()
+            self.verification.activateWindow()
+            return
+        self.close_verification()
+        self.prompted_sites.add(source)
+        profile = self.lyrics_browser.profile(source)
+        profile.opened = True
+        generation = self.lyrics['generation']
+
+        def active():
+            return (not self.main.closing and self.lyrics and self.lyrics['id'] == row['id']
+                    and self.lyrics['generation'] == generation)
+
         def receive(link, text):
-            if self.lyrics and self.lyrics['id'] == row['id']:
+            if active():
                 loaded = lyric_link(link)
                 if not loaded or loaded['source'] != source:
                     return
@@ -983,26 +1390,30 @@ class WebBridge(QObject):
                 self.publish()
 
         if source == 'ReRuRa':
-            if self.rerura_browser_profile is None:
-                self.rerura_browser_profile = rerura_profile(APP / 'runtime' / 'rerura-browser', self)
-            window = ReruraVerification(url or RERURA_URL + '/', receive, self.rerura_browser_profile, artist, title)
+            window = ReruraVerification(url or RERURA_URL + '/', receive, profile, artist, title)
         else:
-            if self.genius_browser_profile is None:
-                self.genius_browser_profile = genius_profile(APP / 'runtime' / 'genius-browser', self)
             primary, featured = lyric_search_title(artist, title)
             query = ' '.join(filter(None, (artist, primary, featured)))
             url = url or 'https://genius.com/search?' + urlencode({'q': query})
             page_title = str(data.get('pageTitle') or title)[:300]
-            window = GeniusVerification(url, receive, self.genius_browser_profile,
+            window = GeniusVerification(url, receive, profile,
                                        expected=(artist, page_title) if data.get('exact') is True else None)
             if data.get('needsVerification'):
                 # An unconfirmed URL must also match the artist, even on a direct hit.
                 window.target = None
+        window.lookup_key = key
         self.verification = window
 
         def forget():
             if self.verification is window:
                 self.verification = None
+                self.main.lyrics_resolver.session_changed(source)
+                # The operator may have solved a challenge on the search page only.
+                if (active() and data.get('needsVerification') and not self.transcript_job.get('busy')
+                        and not self.lyrics.get('preferred')):
+                    self.lyrics['ai'] = None
+                    self.search_lyrics(row, artist, title, force=True)
+                    self.publish()
 
         window.destroyed.connect(forget)
         window.show()

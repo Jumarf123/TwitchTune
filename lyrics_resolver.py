@@ -6,8 +6,8 @@ from collections import OrderedDict
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from lyrics import LyricsError,exact_match,normalized,song_query,plain_text
 from lyrics_index import confirm_genius_links, get_index_key
-from lyrics_rerura import ReruraProvider
-from lyrics_sources import GeniusProvider, GeniusVerificationRequired, YandexLyricsProvider, LyricsOvhProvider, VKLyricsProvider, genius_result_matches
+from lyrics_rerura import ReruraProvider, ReruraVerificationRequired
+from lyrics_sources import GeniusProvider, GeniusBusy, GeniusVerificationRequired, YandexLyricsProvider, LyricsOvhProvider, VKLyricsProvider, genius_result_matches
 
 
 def combine_records(*groups):
@@ -30,6 +30,15 @@ class LyricsResolver:
         self.rerura=ReruraProvider();self.vk=VKLyricsProvider()
         self.source_lock=threading.Lock();self.scans=OrderedDict()
         self.pool=ThreadPoolExecutor(max_workers=8, thread_name_prefix='lyrics')
+
+    def session_changed(self, site):
+        with self.source_lock:
+            self.scans.clear()
+        if site == 'Genius' and self.genius.challenge:
+            self.genius.blocked_until = 0
+            self.genius.challenge = False
+        elif site == 'ReRuRa':
+            self.rerura.form_expiry = 0
 
     def search_page_links(self, artist, title, records=(), *, cancelled=lambda: False, on_blocked=None):
         links = {'Genius': [], 'ReRuRa': []}
@@ -94,7 +103,7 @@ class LyricsResolver:
         return [] if cancelled() else [confirmed[item['url']] for item in choices if item['url'] in confirmed]
 
     def search_sources(self, artist, title, duration=0, *, row=None, force=False,
-                       cancelled=lambda:False, progress=lambda _: None):
+                       cancelled=lambda:False, progress=lambda _: None, on_blocked=None):
         row = row or {}
         artist, title = song_query({'artist': artist, 'track': title})
         if not title:
@@ -110,7 +119,7 @@ class LyricsResolver:
             saved = self.store.lyrics_cache_read(key) if self.store else []
         except Exception:
             saved = []
-        saved = [dict(record, cachedCopy=True) for record in saved]
+        saved = [dict(record, cachedCopy=True) for record in saved if not record.get('needsVerification')]
         if saved:
             progress(saved)
             if not force:
@@ -149,6 +158,10 @@ class LyricsResolver:
                 priority, name = jobs[future]
                 try:
                     groups[priority] = future.result()
+                except (GeniusVerificationRequired, ReruraVerificationRequired) as exc:
+                    failures.append(name)
+                    if on_blocked and not cancelled() and not isinstance(exc, GeniusBusy):
+                        on_blocked(name, getattr(exc, 'url', ''))
                 except Exception:
                     failures.append(name)
             if completed:
@@ -162,7 +175,7 @@ class LyricsResolver:
             return []
         if results and self.store and any(plain_text(record) and not record.get('cachedCopy') for record in results):
             try:
-                self.store.lyrics_cache_write(key, results)
+                self.store.lyrics_cache_write(key, [r for r in results if not r.get('needsVerification')])
             except Exception:
                 pass
         if not results and failures:

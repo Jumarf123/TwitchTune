@@ -52,7 +52,7 @@ export function Empty({ title, body, icon: Icon = Music2, children }) {
   </div>;
 }
 
-export function Modal({ title, onClose, children, wide = false, modeless = false, className = '' }) {
+export function Modal({ title, onClose, children, overlay, wide = false, modeless = false, className = '' }) {
   const ref = useRef(null);
   const onCloseRef = useRef(onClose);
   const drag = useRef(null);
@@ -135,6 +135,7 @@ export function Modal({ title, onClose, children, wide = false, modeless = false
       <IconButton icon={X} label="Закрыть" onClick={onClose} />
     </header>
     <div className="modal-content">{children}</div>
+    {overlay}
   </dialog>;
 }
 

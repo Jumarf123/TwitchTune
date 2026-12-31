@@ -1,10 +1,25 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AudioLines, BookOpen, CircleCheck, Ellipsis, ExternalLink, FileText,
-  LoaderCircle, Music2, Pause, Play, RotateCcw, Share2, SkipBack, SkipForward, SlidersHorizontal, Sparkles, Volume2, X } from 'lucide-react';
+  LoaderCircle, Music2, Pause, Play, RotateCcw, Share2, Square, SkipBack, SkipForward, SlidersHorizontal, Sparkles, Volume2, X } from 'lucide-react';
 import { Artwork, Button, Empty, IconButton, Modal } from './ui';
 import { clock, draftFor, rating, totalScore, trackName } from './model';
 import { playbackAnchor, playbackPosition } from './playback-clock';
 import { SpectrumMeter } from './spectrum';
+import { Transcript } from './transcript';
+import { lirikSections } from './lirik';
+
+function LirikText({ text }) {
+  const sections = useMemo(() => lirikSections(text), [text]);
+  return sections.map(({ heading, artist, stanzas }, index) =>
+    <span key={index} className="lirik-section">
+      {heading && <span className="lirik-heading" role="heading" aria-level={3}>
+        <strong>{heading}</strong>{artist && <span>{artist}</span>}
+      </span>}
+      {stanzas.map((lines, stanza) => <span className="lirik-stanza" key={stanza}>
+        {lines.map((line, i) => <span className="lirik-line" key={i}>{line}</span>)}
+      </span>)}
+    </span>);
+}
 
 function WaveBars({ peaks, className }) {
   const path = useMemo(() => peaks.map((peak, index) => {
@@ -271,7 +286,8 @@ function safeExternal(value) {
   return '';
 }
 
-export function Lyrics({ row, data, action, gemini, lyricsIndex, onClose, onConfigure }) {
+export function Lyrics({ toast, row, data, action, gemini, lyricsIndex, onClose, onConfigure, job, position }) {
+  const [transcript, setTranscript] = useState(job?.busy && job.id === row.id);
   const [artist, setArtist] = useState(row.artist || '');
   const [title, setTitle] = useState(trackName(row));
   const [manual, setManual] = useState('');
@@ -305,11 +321,40 @@ export function Lyrics({ row, data, action, gemini, lyricsIndex, onClose, onConf
   const reading = () => ({ fontSize, key: result?.key,
     scrollTop: Math.round(lyricsText.current?.scrollTop ?? savedScroll ?? 0) });
   const source = safeExternal(result?.sourceUrl);
+  const isLirik = /^(?:www\.)?lirik\.web\.id$/i.test(result?.source) ||
+    /^https?:\/\/(?:www\.)?lirik\.web\.id\//i.test(source || '');
   const lookup = { id: row.id, artist, title };
+  const autoBusy = job?.id === row.id && job.auto && job.busy;
+  const autoDone = job?.id === row.id && job.auto && job.completed;
+  const usedKey = job?.id === row.id && job.online?.used;
+  const background = Boolean(job?.id === row.id && job.background);
+  const previousBackground = useRef(false);
+  const firstView = useRef(true);
+  useEffect(() => {
+    if (!view) return;
+    if (!editing && (firstView.current || previousBackground.current !== background)) {
+      if (background || (view.transcript && !view.preferred && !view.manual && !result)) {
+        setTranscript(true);
+      } else if (previousBackground.current && result) {
+        setSelection(null);
+        setTranscript(false);
+      }
+    }
+    previousBackground.current = Boolean(background);
+    firstView.current = false;
+  }, [Boolean(view), Boolean(background), view?.generation]);
+  useEffect(() => {
+    if (usedKey) {
+      setSelection(null);
+      setEditing(false);
+      setTranscript(false);
+    } else if (autoDone && autoDone === view?.generation) {
+      setTranscript(true);
+    }
+  }, [usedKey, autoDone]);
+  const sites = Object.entries(view?.verificationSites || {});
   const ai = view?.ai;
   const manualGenius = ai?.choices?.some(item => item.source === 'Genius' && item.needsVerification);
-  const [aiHint, setAiHint] = useState(false);
-  const searchReady = gemini?.configured || Object.values(lyricsIndex || {}).some(Boolean);
   const siteLink = (site) => safeExternal(records.find((item) => item.source === site && item.recommended)?.sourceUrl);
   const hasText = result && !result.needsVerification && !result.descriptionFallback;
   const aiChoices = ai?.choices?.length > 0 && <div className="control-row lyrics-ai-links" aria-label="Найденные ссылки">
@@ -330,29 +375,60 @@ export function Lyrics({ row, data, action, gemini, lyricsIndex, onClose, onConf
     </select>;
   const siteStatus = view?.siteSearch && 'Ищем страницу ' + view.siteSearch + '…';
   const aiStatus = ai?.opening ? 'Загружаем текст по найденной ссылке…' : ai?.loading ?
-    (ai.model ? 'Сопоставляем через ' + ai.model : 'Ищем страницы на Genius и ReRuRa…') : ai?.error;
+    (ai.model === 'Codex' ? 'Ищем текст в интернете · Codex и подключённые сервисы…' : ai.model || 'Проверяем ссылки…') : ai?.error;
   const lookupStatus = siteStatus || aiStatus || (view?.loading && hasText ? 'Ищем в остальных источниках…' : '');
-  return <Modal title="Текст песни" onClose={() => onClose(reading())} wide modeless className="lyrics-dialog">
-    <div className="lyrics-heading"><Artwork row={row} /><div>
+  return <Modal overlay={toast} title="Текст песни" onClose={() => onClose(reading())} wide modeless className="lyrics-dialog">
+    <div className="lyrics-heading"><Artwork row={row} /><div className="lyrics-identity">
       <strong title={trackName(row)}>{trackName(row)}</strong><p title={row.artist || row.viewer}>{row.artist || row.viewer}</p>
-    </div></div>
+    </div>
+      <Button className="auto-lyrics" kind={autoBusy ? 'secondary' : 'primary'}
+        icon={autoBusy ? Square : Sparkles} disabled={!view || (!!job?.busy && !autoBusy) || editing}
+        title={autoBusy ? 'Остановить Auto' :
+          'Сначала Genius и ReRuRa. Если текста нет, Codex проверит описание, поищет в сети и прослушает запись · Medium.'}
+        onClick={() => {
+          if (autoBusy) {
+            action('lyrics-transcribe-stop', { id: row.id });
+            setTranscript(false);
+          } else {
+            setSelection(null);
+            setRefine(false);
+            setMore(false);
+            setTranscript(true);
+            action('lyrics-auto', { id: row.id });
+          }
+        }}>{autoBusy ? 'Стоп' : 'Auto'}</Button>
+      <Button className="transcript-tab" kind={transcript && !autoBusy ? 'primary' : 'secondary'}
+        icon={job?.busy && job.id === row.id ? LoaderCircle : view?.transcript ? CircleCheck : AudioLines}
+        aria-pressed={!!transcript} onClick={() => setTranscript(!transcript)}>ИИ-текст</Button>
+    </div>
     <div className="lyrics-actions" role="group" aria-label="Действия с текстом">
+      {transcript ? <Button className="transcript-back" icon={BookOpen} onClick={() => setTranscript(false)}>К источникам</Button> : <>
       <Button icon={RotateCcw} aria-label="Уточнить поиск" aria-expanded={refine} title="Уточнить поиск"
         onClick={() => { setRefine(!refine); setMore(false); }}><span>Уточнить</span></Button>
       <Button icon={ai?.loading ? LoaderCircle : Sparkles} kind="secondary" disabled={ai?.loading || !!ai?.opening}
         aria-label="ИИ-поиск" title="ИИ-поиск"
-        onClick={() => { setMore(false); if (searchReady) action('lyrics-ai', lookup); else setAiHint(true); }}>
+        onClick={() => { setMore(false); action('lyrics-ai', lookup); }}>
         <span>{ai?.loading ? 'ИИ ищет…' : 'ИИ-поиск'}</span>
       </Button>
       <IconButton icon={FileText} label={editing ? 'Показать результат' : 'Вставить свой текст'}
         aria-pressed={editing} onClick={() => { setEditing(!editing); setMore(false); }} />
       <IconButton icon={Ellipsis} label="Другие действия" aria-expanded={more}
         aria-controls="lyrics-extra" onClick={() => { setMore(!more); setRefine(false); }} />
+      </>}
       <div className="lyrics-size" role="group" aria-label="Размер текста">
         <Button aria-label="Уменьшить текст" title="Уменьшить текст" disabled={fontSize <= 12} onClick={() => setFontSize(fontSize - 1)}>А−</Button>
         <Button aria-label="Увеличить текст" title="Увеличить текст" disabled={fontSize >= 24} onClick={() => setFontSize(fontSize + 1)}>А+</Button>
       </div>
     </div>
+    {!!sites.length && !transcript && !hasText && !editing && !manualGenius && !autoBusy && <div className="lyrics-verification">
+      <p role="status">Открой сайт и пройди проверку, если она появится. Выбери песню или закрой окно для повторного поиска.</p>
+      <div className="control-row">{sites.map(([site, url]) =>
+        <Button key={site} kind="secondary" onClick={() => { setTranscript(false); action('lyrics-verify',
+          { ...lookup, source: site, url, exact: true, needsVerification: true }); }}>Пройти проверку в {site}</Button>)}</div>
+    </div>}
+    {transcript && (autoDone || background) && job.error && sites.length > 0 && <Button kind="secondary" onClick={() => setTranscript(false)}>Открыть доступные варианты проверки</Button>}
+    {transcript ? <Transcript row={row} action={action} ready={!!view} result={view?.transcript}
+      job={job} position={position} fontSize={fontSize} /> : <>
     {refine && <form className="lyrics-search" onSubmit={(event) => { event.preventDefault(); action('lyrics-search', lookup); }}>
       <label className="control-field"><span>Исполнитель</span><input value={artist} onChange={(event) => setArtist(event.target.value)} /></label>
       <label className="control-field"><span>Название</span><input required value={title} onChange={(event) => setTitle(event.target.value)} /></label>
@@ -372,20 +448,17 @@ export function Lyrics({ row, data, action, gemini, lyricsIndex, onClose, onConf
       {hasText && !manualGenius && aiChoices}
       {ai?.notice && <p className="control-text">{ai.notice}</p>}
     </div>}
-    {aiHint && !searchReady && <div className="control-row">
-      <p className="control-text">Подключи Gemini, Tavily или Serper в настройках.</p>
-      <Button onClick={() => onConfigure(reading())}>Настроить поиск</Button>
-    </div>}
     {lookupStatus && <p className="control-text lyrics-status" role="status" title={lookupStatus}>{lookupStatus}</p>}
-    {manualGenius && <p className="control-text" role="status">
+    {manualGenius && !hasText && <p className="control-text" role="status">
       Автоматически проверить страницу не удалось. Если Genius покажет капчу, пройди её в отдельном окне.
     </p>}
-    {(!hasText || manualGenius) && aiChoices}
+    {!hasText && aiChoices}
     {ai?.error && !ai.loading && !manualGenius && <div className="control-row">
       <Button disabled={!!view?.siteSearch} onClick={() => action('lyrics-verify', { ...lookup, source: 'Genius' })}>
         Открыть в Genius
       </Button>
     </div>}
+    {autoBusy && <p role="status" className="control-text lyrics-status">{job.message}</p>}
     {editing ? <form className="control-stack" onSubmit={(event) => {
       event.preventDefault();
       action('lyrics-save', { id: row.id, text: manual });
@@ -407,15 +480,20 @@ export function Lyrics({ row, data, action, gemini, lyricsIndex, onClose, onConf
         {result.cachedCopy && <span className="lyrics-saved" title="Сохранённая копия">Сохранено</span>}
       </div>
         {result.descriptionFallback && <p className="control-text lyrics-status">Полное описание SoundCloud</p>}
-        {result.needsVerification ? <div className="control-row">
+        {result.needsVerification ? !sites.length && <div className="control-row">
           <p className="control-text">Сайт просит подтвердить вход.</p>
           <Button onClick={() => action('lyrics-verify', { ...lookup, source: result.source, url: source })}>
             Пройти проверку в {result.source}
           </Button>
-        </div> : <pre ref={lyricsText} style={{ fontSize }} tabIndex={0} aria-label="Прокручиваемый текст песни">{result.instrumental ?
-          'Запись отмечена как инструментальная.' : result.plainLyrics}</pre>}</div>
-        : <>{sourcePicker}<Empty title={view?.loading || !view ? 'Ищем текст…' : records.length ? 'Найдены возможные совпадения' : 'Текст не найден'}
-          body={view?.error || (view?.loading ? '' : 'Уточни исполнителя и название или добавь текст вручную.')} icon={BookOpen} /></>}
+        </div> : <pre ref={lyricsText} className={isLirik ? "lirik-reader" : undefined} style={{ fontSize }} tabIndex={0} aria-label="Прокручиваемый текст песни">{result.instrumental ?
+          'Запись отмечена как инструментальная.' : isLirik ? <LirikText text={result.plainLyrics || ''} /> : result.plainLyrics}</pre>}</div>
+        : <>{sourcePicker}{!sites.length && !autoBusy && <Empty title={view?.loading || !view ? 'Ищем текст…' : records.length ? 'Найдены возможные совпадения' : 'Текст не найден'}
+          body={view?.error || (view?.loading ? '' : 'Уточни исполнителя и название или добавь текст вручную.')} icon={BookOpen} />}
+          {view?.error && !sites.length && <div className="control-row">
+            {['Genius', 'ReRuRa'].map(site => <Button key={site} disabled={!!view.siteSearch}
+              onClick={() => action('lyrics-verify', { ...lookup, source: site })}>Открыть в {site}</Button>)}
+          </div>}</>}
+    </>}
     </>}
   </Modal>;
 }

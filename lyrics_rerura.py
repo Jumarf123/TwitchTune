@@ -162,8 +162,20 @@ class ReruraProvider:
         self.search_form = None
         self.form_expiry = 0.
 
+    browser_fetch = None
+
+    def fetch(self, url, params=None, *, cancelled=lambda: False, indexed=False):
+        try:
+            return self._http(url, params, cancelled, indexed)
+        except ReruraVerificationRequired:
+            if self.browser_fetch and not indexed and not cancelled() and rerura_host(url):
+                body = self.browser_fetch('ReRuRa', url, params, cancelled)
+                if body is not None:
+                    return body
+            raise
+
     @staticmethod
-    def fetch(url, params=None, *, cancelled=lambda: False, indexed=False):
+    def _http(url, params, cancelled, indexed):
         deadline = time.monotonic() + 7
         try:
             if cancelled():
@@ -172,6 +184,8 @@ class ReruraProvider:
                               headers={'User-Agent': 'TwitchTune lyrics reader', 'Accept': 'text/html'}) as response:
                 if response.status_code == 404:
                     return ''
+                if not indexed and (response.status_code == 403 or response.headers.get('cf-mitigated') == 'challenge'):
+                    raise ReruraVerificationRequired('ReRuRa запрашивает проверку.')
                 if response.status_code != 200:
                     raise LyricsError('Поиск ReRuRa временно недоступен.')
                 parts = bytearray()
@@ -206,6 +220,8 @@ class ReruraProvider:
                 parser.feed(self.fetch(ROOT + '/', cancelled=cancelled))
                 self.search_form = next(((urljoin(ROOT, action), field) for action, _, field in parser.forms
                                          if rerura_host(urljoin(ROOT, action))), None)
+            except ReruraVerificationRequired:
+                raise
             except LyricsError:
                 self.search_form = None
             self.form_expiry = time.monotonic() + (1800 if self.search_form else 60)

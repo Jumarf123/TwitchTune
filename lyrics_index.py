@@ -114,6 +114,49 @@ def confirm_genius_links(key, candidates, artist, title, cancelled, *, from_dire
     return links
 
 
+def _request_index(entry, query, domains, cancelled):
+    if cancelled():
+        return [], ""
+    provider, key = entry
+    if provider == 'tavily':
+        endpoint = 'https://api.tavily.com/search'
+        headers = {'Authorization': 'Bearer ' + key}
+        data = {'query': query[:400], 'include_domains': domains, 'search_depth': 'basic', 'max_results': 8}
+        if not domains:
+            data.pop('include_domains')
+        results_field = 'results'
+    else:
+        endpoint = 'https://google.serper.dev/search'
+        headers = {'X-API-KEY': key}
+        sites = ' OR '.join('site:' + domain for domain in domains)
+        language = {'hl': 'ru', 'gl': 'ru'} if re.search('[А-Яа-яЁё]', query) else {'hl': 'en', 'gl': 'us'}
+        data = {'q': f'({sites}) {query[:400]}', 'num': 8, **language}
+        if not domains:
+            data['q'] = query[:400]
+        results_field = 'organic'
+    label = PROVIDERS[provider]
+    try:
+        response = requests.post(endpoint, headers=headers, json=data, timeout=(2.5, 5), allow_redirects=False)
+        if response.status_code in (401, 403):
+            return [], f'{label} отклонил ключ.'
+        if response.status_code in (402, 429, 432, 433):
+            return [], f'{label} ограничил запросы.'
+        if response.status_code != 200:
+            return [], f'{label} временно недоступен.'
+        results = response.json().get(results_field, [])
+        if not isinstance(results, list):
+            raise ValueError()
+    except (requests.RequestException, ValueError, AttributeError):
+        return [], f'{label} временно недоступен.'
+    return results[:10], ''
+
+
+def search_web_index(provider, key, query, cancelled):
+    results, _ = _request_index((provider,key), query, [], cancelled)
+    field = 'url' if provider == 'tavily' else 'link'
+    return [(item.get(field), str(item.get('title') or '')[:350]) for item in results if isinstance(item,dict)]
+
+
 def indexed_links(artist, title, *, source=None, cancelled=lambda: False):
     domains = [DOMAINS[source]] if source else list(DOMAINS.values())
     configured = [(provider, key) for provider in PROVIDERS if (key := get_index_key(provider))]
@@ -127,33 +170,10 @@ def indexed_links(artist, title, *, source=None, cancelled=lambda: False):
     fallback_query = '"' + full_name.replace('"', '') + '"'
 
     def search(entry, query):
-        provider, key = entry
-        if provider == 'tavily':
-            endpoint = 'https://api.tavily.com/search'
-            headers = {'Authorization': 'Bearer ' + key}
-            data = {'query': query[:400], 'include_domains': domains, 'search_depth': 'basic', 'max_results': 8}
-            results_field, url_field, snippet_field = 'results', 'url', 'content'
-        else:
-            endpoint = 'https://google.serper.dev/search'
-            headers = {'X-API-KEY': key}
-            sites = ' OR '.join('site:' + domain for domain in domains)
-            language = {'hl': 'ru', 'gl': 'ru'} if re.search('[А-Яа-яЁё]', query) else {'hl': 'en', 'gl': 'us'}
-            data = {'q': f'({sites}) {query[:400]}', 'num': 8, **language}
-            results_field, url_field, snippet_field = 'organic', 'link', 'snippet'
-        label = PROVIDERS[provider]
-        try:
-            response = requests.post(endpoint, headers=headers, json=data, timeout=(2.5, 5), allow_redirects=False)
-            if response.status_code in (401, 403):
-                return [], [], f'{label} отклонил ключ.'
-            if response.status_code in (402, 429, 432, 433):
-                return [], [], f'{label} ограничил запросы.'
-            if response.status_code != 200:
-                return [], [], f'{label} временно недоступен.'
-            results = response.json().get(results_field, [])
-            if not isinstance(results, list):
-                raise ValueError()
-        except (requests.RequestException, ValueError, AttributeError):
-            return [], [], f'{label} временно недоступен.'
+        results, error = _request_index(entry, query, domains, cancelled)
+        if error:
+            return [], [], error
+        url_field, snippet_field = ('url','content') if entry[0]=='tavily' else ('link','snippet')
         links, provisional = [], []
         for item in results[:10]:
             if cancelled():

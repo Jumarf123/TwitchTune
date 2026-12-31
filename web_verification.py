@@ -2,15 +2,18 @@
 from base64 import b64decode, b64encode
 import json
 import time
-from urllib.parse import urlsplit
+from concurrent.futures import Future, TimeoutError
+from urllib.parse import urlsplit, urlencode
+import re
+import threading
 
-from PySide6.QtCore import QDateTime, QObject, Qt, QTimer, QUrl
+from PySide6.QtCore import QDateTime, QObject, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtNetwork import QNetworkCookie
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QLabel, QMainWindow, QVBoxLayout, QWidget
 from music_sessions import MAX_AGE, read_protected, write_protected
-from lyrics_rerura import HOSTS as RERURA_HOSTS, rerura_host, rerura_record, rerura_url
+from lyrics_rerura import CHALLENGE, HOSTS as RERURA_HOSTS, rerura_host, rerura_record, rerura_url
 from lyrics import LyricsError
 from lyrics_sources import genius_result_matches, genius_url
 
@@ -149,6 +152,113 @@ def lyrics_profile(site, directory, parent, hosts):
     return profile
 
 
+class LyricsBrowser(QObject):
+    """Retry a blocked lookup in the operator's isolated site profile, on the Qt thread."""
+    requested = Signal(object)
+
+    def __init__(self, directory, parent):
+        super().__init__(parent)
+        self.directory = directory
+        self.profiles = {}
+        self.requested.connect(self.start, Qt.QueuedConnection)
+
+    def profile(self, site):
+        if site not in self.profiles:
+            create = genius_profile if site == 'Genius' else rerura_profile
+            self.profiles[site] = create(self.directory / (site.lower() + '-browser'), self)
+        return self.profiles[site]
+
+    def fetch(self, site, url, params, cancelled):
+        if threading.current_thread() is threading.main_thread() or cancelled():
+            return None
+        if site == 'Genius':
+            if not genius_page(url) or not (genius_url(url) or urlsplit(url).path in
+                                            ('/api/search/song', '/api/search/lyric')):
+                return None
+        elif site != 'ReRuRa' or not rerura_host(url):
+            return None
+        if params:
+            url += ('&' if '?' in url else '?') + urlencode(params)
+        reply = Future()
+        self.requested.emit((site, url, reply))
+        end = time.monotonic() + 8
+        while not cancelled() and time.monotonic() < end:
+            try:
+                return reply.result(timeout=.1)
+            except TimeoutError:
+                pass
+        reply.cancel()
+        return None
+
+    @Slot(object)
+    def start(self, job):
+        site, url, reply = job
+        if reply.done():
+            return
+        profile = self.profile(site)
+        if not profile.session_mirror.cookies and not getattr(profile, 'opened', False):
+            reply.set_result(None)
+            return
+        allowed = genius_page if site == 'Genius' else rerura_host
+        api = site == 'Genius' and urlsplit(url).path.startswith('/api/')
+        target = QUrl(url)
+        page = GeniusPage(profile, self, allowed)
+        page.setAudioMuted(True)
+        timer = QTimer(page)
+        deadline = time.monotonic() + 7.5
+        finished = False
+
+        def finish(body=None):
+            nonlocal finished
+            if finished:
+                return
+            finished = True
+            timer.stop()
+            page.deleteLater()
+            if reply.set_running_or_notify_cancel():
+                reply.set_result(body)
+
+        def read(body):
+            if finished:
+                return
+            if not body or len(body) > 3_000_000 or page.url() != target:
+                return finish()
+            if api:
+                if not body.lstrip().startswith('{'):
+                    return finish()
+            elif (CHALLENGE.search(body[:30000]) or re.search(
+                    r'_cf_chl_opt|<title>\s*(?:Just a moment|Attention Required|Captcha)', body, re.I)):
+                return finish()
+            finish(body)
+
+        def loaded(ok):
+            if finished:
+                return
+            if not ok or page.url() != target:
+                return finish()
+            if api:
+                page.toPlainText(read)
+            else:
+                page.toHtml(read)
+
+        def load():
+            if not finished:
+                page.loadFinished.connect(loaded)
+                page.load(target)
+
+        def warm(_):
+            page.loadFinished.disconnect(warm)
+            profile.session_mirror.restore(load)
+
+        timer.timeout.connect(lambda: finish() if reply.cancelled() or time.monotonic() >= deadline else None)
+        timer.start(150)
+        if profile.session_mirror.pending:
+            page.loadFinished.connect(warm)
+            page.load(QUrl('about:blank'))
+        else:
+            load()
+
+
 class GeniusVerification(QMainWindow):
     site = 'Genius'
     allowed = staticmethod(genius_page)
@@ -162,7 +272,7 @@ class GeniusVerification(QMainWindow):
         self.reading = False
         self.closed = False
         self.mirror = profile.session_mirror
-        self.setWindowTitle('TwitchTune · ' + self.site)
+        self.setWindowTitle('BREDIKTUNE · ' + self.site)
         self.resize(980, 760)
         self.view = QWebEngineView(self)
         self.page = GeniusPage(profile, self.view, self.allowed)

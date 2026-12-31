@@ -30,7 +30,7 @@ function engine(profile) {
   const linkFile = join(profile, 'test-url-' + randomUUID() + '.txt');
   const child = spawn(executable || python, executable
     ? ['--no-browser', '--smoke-test', '--url-file', linkFile, ...(staticDir ? ['--static-dir', staticDir] : [])]
-    : ['web_app.py', '--no-browser'], {
+    : ['web_app.py', '--no-browser', '--smoke-test'], {
     cwd: root,
     env: { ...process.env, TWITCHTUNE_PROFILE_DIR: profile, QT_QPA_PLATFORM: 'offscreen', PYTHONUTF8: '1' },
   });
@@ -200,6 +200,86 @@ test('production browser: import, playback, original review, beat, lyrics, histo
     assert.deepEqual(await lyricsText.evaluate((node) => ({
       manual: node.textContent.includes('Мой текст'), fontSize: getComputedStyle(node).fontSize, scrollTop: node.scrollTop,
     })), { manual: true, fontSize: '17px', scrollTop: 100 });
+    const auto = lyrics.getByRole('button', {name:'Auto', exact:true});
+    await auto.click();
+    await waitState(async () => (await (await fetch('/api/state')).json()).transcriptJob?.online?.used);
+    await lyricsText.waitFor();
+    assert((await lyricsText.innerText()).includes('Мой текст'));
+    const toast = lyrics.locator('.toast');
+    await toast.waitFor();
+    assert.ok(await toast.evaluate(node => {
+      const area = node.getBoundingClientRect();
+      const bounds = node.closest('dialog').getBoundingClientRect();
+      return area.left > bounds.left && area.right < bounds.right && area.bottom < bounds.bottom;
+    }));
+    if (process.env.LIRIK_PREVIEW) await lyrics.screenshot({path: process.env.LIRIK_PREVIEW + '-toast.png'});
+    await toast.waitFor({state: 'detached', timeout: 3900});
+    const switchText = lyrics.getByRole('button', {name:'ИИ-текст', exact:true});
+    await switchText.click();
+    await lyrics.getByRole('button', {name:'Распознать трек'}).waitFor();
+    // Exercise the real reader without sending any audio or spending Codex quota.
+    const demo = await getState();
+    assert(demo.lyrics?.id);
+    demo.lyrics.transcript = { duration: 6, passes: 1, elapsed: 3, parts: [
+      { start: 0, end: 1, section: 'Вступление', voice: '0', text: '' },
+      { start: 1, end: 3, section: 'Куплет 1', voice: '1', text: 'Пример[[вариант]] (пометка)' },
+      { start: 3, end: 4, section: 'Куплет 1', voice: '2', text: 'Example' },
+      { start: 4, end: 6, section: 'Припев', voice: '1', text: 'Пример' },
+    ] };
+    const transcriptState = route => route.fulfill({ json: demo });
+    await page.route('**/api/state', transcriptState);
+    const sheet = lyrics.getByRole('region', {name:'Расшифровка трека'});
+    await sheet.getByText('Вступает голос 2').waitFor();
+    await sheet.getByText('Возвращается голос 1').waitFor();
+    await sheet.getByText('По голосам').waitFor();
+    await sheet.getByText('00:00-00:01').waitFor();
+    assert.equal(await sheet.locator('.transcript-alt').innerText(), '(вариант)');
+    assert.equal(await sheet.locator('.transcript-alt').evaluate(node => getComputedStyle(node).color), 'rgb(112, 186, 255)');
+    await lyrics.getByRole('button', {name:'Улучшить результат'}).waitFor();
+    await page.setViewportSize({ width: 390, height: 653 });
+    assert((await lyrics.locator('.lyrics-actions').boundingBox()).height <= 34);
+    assert(await lyrics.locator('.lyrics-heading').evaluate(node => node.scrollWidth <= node.clientWidth));
+    await lyrics.getByText('Codex · Medium', {exact:true}).waitFor();
+    assert.equal(await lyrics.getByText(/Моя песня, права на текст/).count(), 0);
+    assert(await sheet.evaluate(node => node.scrollWidth <= node.clientWidth));
+    await page.setViewportSize({ width: 1365, height: 653 });
+    await lyrics.getByRole('button', {name:'К источникам'}).click();
+    const readyRecords = demo.lyrics.records;
+    demo.lyrics.records = [];
+    demo.lyrics.verificationSites = { Genius: '', ReRuRa: '' };
+    await lyrics.getByRole('button', { name: 'Пройти проверку в Genius' }).waitFor();
+    await lyrics.getByRole('button', { name: 'Пройти проверку в ReRuRa' }).waitFor();
+    demo.transcriptJob = { id: demo.lyrics.id, busy: true, auto:true, background:true, message:'Auto · Слушаем запись…', preview: [
+      { start: 0, draft: true, text: 'Строка ещё до конца ответа' },
+    ] };
+    await lyrics.getByText(/Можно закрыть окно. Auto продолжит поиск/).waitFor();
+    await sheet.getByText('Строка ещё до конца ответа').waitFor();
+    assert.equal(await lyrics.locator('.lyrics-verification').count(), 0);
+    await lyrics.getByRole('button', {name:'Стоп', exact:true}).waitFor();
+    assert.equal(await sheet.getByText('По голосам').count(), 0);
+    demo.transcriptJob = {};
+    demo.lyrics.records = readyRecords;
+    demo.lyrics.generation++;
+    await lyricsText.waitFor();
+    assert((await lyricsText.innerText()).includes('Мой текст'));
+    demo.feedback = null;
+    const sample = ['На стекле дрожат огни', 'Город снова на повторе', 'Подожди, не уходи', 'Слышишь, как шумит здесь море?'];
+    demo.lyrics.records = [{ ...readyRecords[0], source: 'lirik.web.id', sourceUrl: 'https://lirik.web.id/',
+      cachedCopy: true, plainLyrics: ['[припев]', ...sample, ...sample, '[куплет 1: Исполнитель]',
+        'Я рисую пальцем на окне дорогу через спящие дворы',
+        'До рассвета три остановки'].join('\n\n') }];
+    await lyricsText.getByRole('heading', { name: 'Припев' }).waitFor();
+    await lyricsText.evaluate(node => { node.scrollTop = 0; });
+    assert.equal(await lyricsText.locator('.lirik-stanza').count(), 3);
+    const lineHeight = await lyricsText.locator('.lirik-line').evaluateAll(nodes =>
+      nodes[1].getBoundingClientRect().top - nodes[0].getBoundingClientRect().top);
+    assert.ok(lineHeight > 18 && lineHeight < 31);
+    if (process.env.LIRIK_PREVIEW) await lyrics.screenshot({path: process.env.LIRIK_PREVIEW + '.png'});
+    await page.setViewportSize({ width: 390, height: 653 });
+    assert.ok(await lyricsText.evaluate(node => node.scrollWidth <= node.clientWidth));
+    if (process.env.LIRIK_PREVIEW) await lyrics.screenshot({path: process.env.LIRIK_PREVIEW + '-mobile.png'});
+    await page.setViewportSize({ width: 1365, height: 653 });
+    await page.unroute('**/api/state', transcriptState);
     await lyrics.getByRole('button', { name: 'Закрыть', exact: true }).click();
 
     let releaseVolume, volumeReceived;
@@ -388,6 +468,13 @@ test('production browser: import, playback, original review, beat, lyrics, histo
     await page.getByText('VIP · 3/3', { exact: true }).waitFor();
 
     await openPage('Настройки');
+    const autoLyrics = page.getByRole('checkbox', { name: /Auto · искать текст/ });
+    assert.equal((await getState()).preferences.autoLyrics, true);
+    assert.ok(await autoLyrics.isChecked());
+    await autoLyrics.uncheck();
+    await waitState(async () => (await (await fetch('/api/state')).json()).preferences.autoLyrics === false);
+    await autoLyrics.check();
+    await waitState(async () => (await (await fetch('/api/state')).json()).preferences.autoLyrics === true);
     await page.getByText('VK Музыка', { exact: false }).first().waitFor();
     await page.getByRole('button', { name: 'Яндекс Музыка', exact: true }).click();
     await page.getByRole('heading', { name: 'ЯНДЕКС МУЗЫКА / ПРЯМАЯ ЗАГРУЗКА', exact: true }).waitFor();

@@ -169,9 +169,15 @@ function App() {
     const timeout = window.setTimeout(() => {
       if (localNotice) setLocalNotice(null);
       else setDismissed(notice.id);
-    }, notice.kind === 'error' ? 7500 : 3700);
+    }, 3000);
     return () => clearTimeout(timeout);
   }, [notice?.id]);
+
+  const toast = notice && notice.id !== dismissed && <div key={notice.id} className={'toast ' + notice.kind} role={notice.kind === 'error' ? 'alert' : 'status'}>
+      {notice.kind === 'error' ? <CircleAlert size={18} /> : <CircleCheck size={18} />}
+      <span>{notice.text}</span><IconButton icon={X} label="Закрыть уведомление"
+        onClick={() => localNotice ? setLocalNotice(null) : setDismissed(notice.id)} />
+    </div>;
 
   function openPage(id, section = '') {
     setSettingsSection(section);
@@ -346,7 +352,8 @@ function App() {
       {state.log.length ? <pre className="event-log">{state.log.join('\n')}</pre> :
         <Empty icon={Terminal} title="Событий пока нет" />}
     </Modal>}
-    {lyricsRow && <Lyrics key={lyricsRow.id} row={lyricsRow} data={state.lyrics} action={action}
+    {lyricsRow && <Lyrics toast={toast} key={lyricsRow.id} row={lyricsRow} data={state.lyrics} action={action}
+      job={state.transcriptJob} position={state.now?.id === lyricsRow.id ? state.player.position / 1000 : null}
       gemini={state.gemini} lyricsIndex={state.lyricsIndex} onClose={closeLyrics}
       onConfigure={(reading) => { closeLyrics(reading); openPage('settings'); }} />}
     {resultRow && state.preferences.shareCards &&
@@ -358,11 +365,7 @@ function App() {
     </Modal>}
     {artwork && <ArtworkPreview key={artwork.src} artwork={artwork} onClose={() => setArtwork(null)} />}
 
-    {notice && notice.id !== dismissed && <div className={'toast ' + notice.kind} role={notice.kind === 'error' ? 'alert' : 'status'}>
-      {notice.kind === 'error' ? <CircleAlert size={18} /> : <CircleCheck size={18} />}
-      <span>{notice.text}</span><IconButton icon={X} label="Закрыть уведомление"
-        onClick={() => localNotice ? setLocalNotice(null) : setDismissed(notice.id)} />
-    </div>}
+    {!lyricsRow && toast}
   </div></ArtworkPreviewContext.Provider>;
 }
 

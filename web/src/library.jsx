@@ -12,6 +12,7 @@ function statusClass(row) {
   return '';
 }
 
+const autoLabels = { queued: 'Текст в очереди', searching: 'Auto · ищем текст', ready: 'Текст готов', failed: 'Текст не найден' };
 const queueType = 'application/x-brediktune-track';
 
 function insertionPoint(list, y) {
@@ -120,6 +121,7 @@ export function TrackList({ rows, state, action, onSelect, history = false, empt
           row.donation_amount, row.donation_currency,
         ].filter(Boolean).join(' ') : '';
         const metadata = [row.artist, row.viewer, donation, row.source].filter(Boolean).join(' · ');
+        const textState = state.autoLyrics?.[row.id];
         return <li key={row.id} {...rowProps(row.id)}
           className={'track-columns track-row ' + (selected ? 'selected ' : '') + (playing ? 'current' : '')}>
           <div className="track-entry">
@@ -145,6 +147,8 @@ export function TrackList({ rows, state, action, onSelect, history = false, empt
             <span className={'chip track-status ' + (paused && !history ? 'accent' : statusClass(row))}>
               {history ? rating(row) || row.status : paused ? 'На паузе' : row.status}
             </span>
+            {!history && autoLabels[textState] && <small className={'auto-state ' + textState}>
+              {autoLabels[textState]}</small>}
             {!history && row.heardBefore && <span className="heard-badge">Уже прослушано</span>}
           </div>
           <span className="track-time">{row.duration > 0 ? clock(row.duration) : '—'}</span>
@@ -395,7 +399,7 @@ export function Albums({ state, action }) {
         <Button icon={FolderOpen} onClick={() => action('album-folder', { id: album.id })}>Папка</Button>
         <Button icon={Trash2} kind="danger-text" onClick={() => action('album-delete', { id: album.id })}>Удалить альбом</Button></div>
       <ul className="album-tracks">{album.tracks.map((row, index) => <li key={row.id}>
-        <div><strong>{index + 1}. {trackName(row)}</strong><small>{clock(row.duration)} · {row.status}{row.error && ' · ' + row.error}</small></div>
+        <div><strong>{index + 1}. {trackName(row)}</strong><small>{clock(row.duration)} · {row.status}{autoLabels[state.autoLyrics?.[row.id]] && ' · ' + autoLabels[state.autoLyrics[row.id]]}{row.error && ' · ' + row.error}</small></div>
         <IconButton icon={Play} label={'Начать с ' + trackName(row)} disabled={!row.playable}
           onClick={() => action('album-play', { id: album.id, index })} />
       </li>)}</ul>
@@ -557,7 +561,13 @@ export function Settings({ state, action, control, musicService, setMusicService
       </select></label>
     </section>;
   const lyrics = <section className="setting-group"><h3>Поиск текстов песен</h3>
-      <p className="control-text">Tavily и Serper находят страницы Genius и ReRuRa. Gemini помогает выбрать совпадение.</p>
+      <label className="check-row">
+        <input type="checkbox" checked={preferences.autoLyrics !== false}
+          onChange={(event) => change({ autoLyrics: event.target.checked })} />
+        <span>Auto · искать текст в фоне для всей очереди</span>
+      </label>
+      <p className="control-text">Поиск начинается после загрузки трека. До двух песен одновременно, включая треки альбомов. Готовые тексты сохраняются.</p>
+      <p className="control-text">Если текст сразу не найден, Codex получает аудио для распознавания. Для поиска по словам сервисы могут получить короткую фразу. Используются лимиты Codex и подключённых сервисов.</p>
       <LyricsKey name="Google AI Studio" configured={state.gemini?.configured}
         save={(data) => action('gemini-key', data)} />
       <LyricsKey name="Tavily" configured={state.lyricsIndex?.tavily}

@@ -178,6 +178,10 @@ async function stopEngine() {
   }
 }
 
+// A test upgrade uses a disposable profile and must never activate the live desktop.
+if (smokeTest && process.env.TWITCHTUNE_PROFILE_DIR) {
+  app.setPath('userData', resolve(process.env.TWITCHTUNE_PROFILE_DIR, 'smoke-chromium'));
+}
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -222,9 +226,16 @@ if (!app.requestSingleInstanceLock()) {
       await writeFile(marker, state.desktop.version, { flag: 'wx' });
     }
     if (smokeTest) app.quit();
-  }).catch((error) => {
+  }).catch(async (error) => {
     if (closing) return;
-    if (!smokeTest) dialog.showErrorBox('BREDIKTUNE', error.message);
+    if (smokeTest) {
+      console.error(error.message);
+      closing = true;
+      await stopEngine();
+      app.exit(1);
+      return;
+    }
+    dialog.showErrorBox('BREDIKTUNE', error.message);
     app.quit();
   });
 }

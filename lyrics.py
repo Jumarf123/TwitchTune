@@ -27,6 +27,13 @@ def song_query(row):
     title = re.sub(r'[\[(](?:official\s+(?:music\s+)?(?:video|audio)|official|lyrics?|lyric video|audio|visuali[sz]er|4k|hd|hq)[\])]', '', title, flags=re.I).strip()
     title = re.sub(r'[\[(](?:официальный\s+(?:клип|трек)|премьера(?:\s+клипа)?(?:\s+\d{4})?|prod\.?\s+[^\])]+)[\])]', '', title, flags=re.I).strip()
     title = re.sub(r'\s*[|/]\s*(?:official(?:\s+music)?\s+(?:video|audio)|lyrics?|visuali[sz]er)\s*$', '', title, flags=re.I).strip()
+    if row.get('source') == 'SoundCloud':
+        # Reuploads commonly credit multiple artists after a double space in the title.
+        credits = re.fullmatch(r'(.+?)(?:\s{2,}|\s+[—–-]\s+)([^&\n]{1,70}\s+&\s+[^\n]{1,90})', title)
+        if credits and not (set(normalized(credits[2]).split()) & LYRICS_VERSIONS):
+            title, artist = credits[1].strip(), credits[2].strip()
+        elif re.fullmatch(r'[^\n]{1,80}\s+&\s+[^\n]{1,80}\s+[—–-]\s+.+', title):
+            artist, title = re.split(r'\s+[—–-]\s+', title, maxsplit=1)
     if not row.get('track'):
         parts = re.split(r'\s+[—–-]\s+', title, maxsplit=1)
         if len(parts) == 2:

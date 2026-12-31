@@ -4,6 +4,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
+import errno
 import hmac
 import json
 import mimetypes
@@ -19,10 +20,20 @@ from local_audio import import_mp3
 
 class LocalWebServer(ThreadingHTTPServer):
     daemon_threads = True
+    allow_reuse_address = False
 
     def __init__(self, bridge, files, profile, port=0):
-        super().__init__(('127.0.0.1', port), Handler)
         self.bridge, self.files, self.profile = bridge, files.resolve(), profile.resolve()
+        # A custom Windows dynamic port range can include ports blocked by Chromium.
+        # Bind directly, without a separate probe that could race another process.
+        for attempt in range(16):
+            candidate = port or 49152 + secrets.randbelow(16384)
+            try:
+                super().__init__(('127.0.0.1', candidate), Handler)
+                break
+            except OSError as exc:
+                if port or attempt == 15 or exc.errno not in (errno.EADDRINUSE, errno.EACCES):
+                    raise
         self.host = f'127.0.0.1:{self.server_port}'
         self.origin = 'http://' + self.host
         self.token = secrets.token_urlsafe(32)
@@ -34,7 +45,8 @@ class LocalWebServer(ThreadingHTTPServer):
         return self.origin + '/#session=' + self.token
 
     def server_close(self):
-        self.bridge.spectrum_feed.close()
+        if hasattr(self, 'host'):
+            self.bridge.spectrum_feed.close()
         super().server_close()
 
 
